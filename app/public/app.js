@@ -1,0 +1,320 @@
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (n) => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const numf = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 3 });
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+let META, LOOK;
+const state = {}; // per-screen: search, sort, filter
+
+async function api(url, opt) {
+  const o = opt ? { method: opt.method, headers: { 'Content-Type': 'application/json' }, body: opt.body ? JSON.stringify(opt.body) : undefined } : {};
+  const r = await fetch(url, o);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Request failed (' + r.status + ')');
+  return j;
+}
+function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), 2600); }
+const allCols = (t) => [...(t.cols || []), ...(t.computed || [])];
+const colDef = (t, k) => allCols(t).find((c) => c.k === k) || { k, label: k, type: 'text' };
+
+// ---------- boot / routing ----------
+async function boot() {
+  try {
+    META = await api('/api/meta');
+    LOOK = await api('/api/lookups');
+  } catch (e) { $('#main').innerHTML = '<div class="empty">Could not load: ' + esc(e.message) + '</div>'; return; }
+  document.title = META.company + ' - Management System';
+  $('#menuBtn').onclick = () => $('#side').classList.toggle('open');
+  window.addEventListener('hashchange', route);
+  route();
+}
+function renderNav(active) {
+  $('#nav').innerHTML = META.nav.map((g) => `<div class="grp">${esc(g.group)}</div>` +
+    g.items.map(([id, label]) => `<a href="#/${id}" class="${id === active ? 'on' : ''}">${esc(label)}</a>`).join('')).join('');
+  $('#side').classList.remove('open');
+}
+async function route() {
+  const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
+  const view = parts[0];
+  renderNav(view === 'invoice' ? 'sales' : view);
+  try {
+    LOOK = await api('/api/lookups');
+    if (view === 'dashboard') await viewDashboard();
+    else if (view === 'pnl') await viewPnl();
+    else if (view === 'invoice') await viewInvoice(decodeURIComponent(parts.slice(1).join('/')));
+    else if (view === 'backup') await viewBackup();
+    else if (META.tables[view]) await viewTable(view);
+    else location.hash = '#/dashboard';
+    window.scrollTo(0, 0);
+  } catch (e) { $('#main').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
+}
+const cur = () => META.currency;
+
+// ---------- dashboard ----------
+function barChart(months) {
+  const W = 760, H = 270, L = 62, R = 10, T = 12, B = 28;
+  const vals = months.flatMap((m) => [m.sales, m.net_profit]);
+  let max = Math.max(0, ...vals), min = Math.min(0, ...vals);
+  if (max === 0 && min === 0) return '<div class="empty">The chart appears once sales are recorded.</div>';
+  const step = niceStep((max - min) / 4);
+  max = Math.ceil(max / step) * step; min = Math.floor(min / step) * step;
+  const y = (v) => T + (H - T - B) * (1 - (v - min) / (max - min));
+  const cw = (W - L - R) / 12, bw = Math.min(16, cw / 2 - 4);
+  let g = '';
+  for (let v = min; v <= max + 1e-9; v += step) {
+    g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="${v === 0 ? '#9a9486' : '#ebe7dc'}"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${compact(v)}</text>`;
+  }
+  const bar = (x, v, col) => {
+    if (!v) return '';
+    const y0 = y(0), y1 = y(v), top = Math.min(y0, y1), h = Math.max(1, Math.abs(y1 - y0)), r = Math.min(4, h);
+    return `<path d="M${x},${v > 0 ? top + h : top} V${v > 0 ? top + r : top + h - r} Q${x},${v > 0 ? top : top + h} ${x + r},${v > 0 ? top : top + h} H${x + bw - r} Q${x + bw},${v > 0 ? top : top + h} ${x + bw},${v > 0 ? top + r : top + h - r} V${v > 0 ? top + h : top} Z" fill="${col}"/>`;
+  };
+  months.forEach((m, i) => {
+    const cx = L + cw * i + cw / 2;
+    g += bar(cx - bw - 1, m.sales, 'var(--s1)') + bar(cx + 1, m.net_profit, 'var(--s2)');
+    g += `<text x="${cx}" y="${H - 9}" text-anchor="middle">${MONTHS[i]}</text>`;
+    g += `<rect class="hit" x="${L + cw * i}" y="${T}" width="${cw}" height="${H - T - B}" data-m="${i}"/>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Monthly sales and net profit">${g}</svg>`;
+}
+function niceStep(raw) { if (raw <= 0) return 1; const p = Math.pow(10, Math.floor(Math.log10(raw))); const n = raw / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p; }
+function compact(v) { const a = Math.abs(v); return a >= 1e6 ? (v / 1e6).toFixed(1) + 'M' : a >= 1e3 ? (v / 1e3).toFixed(a >= 1e4 ? 0 : 1) + 'k' : String(v); }
+
+async function viewDashboard(year) {
+  year = year || state.year || new Date().getFullYear();
+  state.year = year;
+  const d = await api('/api/dashboard?year=' + year);
+  const k = d.kpis, c = d.currency;
+  const kp = (l, v, neg) => `<div class="card kpi ${neg && v < 0 ? 'neg' : ''}"><div class="l">${l}</div><div class="v"><small>${c}</small>${money(v)}</div></div>`;
+  $('#main').innerHTML = `
+    <h1>Dashboard</h1><p class="sub">${esc(META.company)} - overview of all recorded activity</p>
+    ${d.other_currency_rows ? `<div class="warnbox">${d.other_currency_rows} record(s) use a currency other than ${c}. Totals below only include ${c} records.</div>` : ''}
+    <div class="kpis">${kp('Total Sales', k.total_sales)}${kp('Gross Profit', k.gross_profit, 1)}${kp('Operating Expenses', k.expenses)}${kp('Net Profit', k.net_profit, 1)}
+    ${kp('Inventory Value', k.inventory_value)}<div class="card kpi"><div class="l">Units Sold</div><div class="v">${numf(k.units_sold)}</div></div>
+    ${kp('Outstanding - Customers', k.outstanding_customer)}${kp('Outstanding - Suppliers', k.outstanding_supplier)}</div>
+    <div class="two"><div class="card pad"><div class="bar" style="margin:0 0 6px"><h2 style="margin:0">Monthly performance</h2><span class="grow"></span>
+      <select id="yr">${d.pnl.years.map((y) => `<option ${Number(y) === Number(year) ? 'selected' : ''}>${y}</option>`).join('')}</select></div>
+      <div class="legend"><span><i style="background:var(--s1)"></i>Sales</span><span><i style="background:var(--s2)"></i>Net profit</span></div>
+      <div id="chart">${barChart(d.pnl.months)}</div></div>
+    <div><div class="card pad" style="margin-bottom:14px"><h2>Low stock / reorder alerts</h2>
+      ${d.low_stock.length ? `<ul class="list">${d.low_stock.slice(0, 12).map((r) => `<li><span>${esc(r.sku)}<br><small style="color:var(--mute)">${esc(r.name)}</small></span><span><span class="badge b-${r.stock_status.split(' ')[0]}">${esc(r.stock_status)}</span><br><small>${numf(r.stock)} / ${numf(r.reorder_level)}</small></span></li>`).join('')}</ul>${d.low_stock.length > 12 ? `<div class="note">+ ${d.low_stock.length - 12} more in Inventory</div>` : ''}` : '<div class="note">Nothing needs reordering.</div>'}</div>
+      <div class="card pad"><h2>Cash &amp; bank balances</h2>${d.cash.length ? `<ul class="list">${d.cash.map((r) => `<li><span>${esc(r.account)}</span><b>${c} ${money(r.balance)}</b></li>`).join('')}</ul>` : '<div class="note">No cash/bank transactions yet.</div>'}</div></div></div>
+    <div class="card" style="margin-top:14px;overflow:auto"><table><thead><tr><th>Month</th><th class="r">Sales</th><th class="r">Gross Profit</th><th class="r">Expenses</th><th class="r">Net Profit</th></tr></thead><tbody>
+    ${d.pnl.months.map((m) => `<tr><td>${MONTHS[m.month - 1]} ${year}</td><td class="r">${money(m.sales)}</td><td class="r">${money(m.gross_profit)}</td><td class="r">${money(m.expenses)}</td><td class="r">${money(m.net_profit)}</td></tr>`).join('')}</tbody></table></div>`;
+  $('#yr').onchange = (e) => viewDashboard(e.target.value);
+  const svg = $('#chart svg');
+  if (svg) {
+    const tip = $('#tip');
+    svg.addEventListener('mousemove', (e) => {
+      const r = e.target.closest && e.target.closest('.hit'); if (!r) { tip.hidden = true; return; }
+      const m = d.pnl.months[+r.dataset.m];
+      tip.innerHTML = `<b>${MONTHS[m.month - 1]} ${year}</b><br>Sales: ${c} ${money(m.sales)}<br>Gross profit: ${c} ${money(m.gross_profit)}<br>Expenses: ${c} ${money(m.expenses)}<br>Net profit: ${c} ${money(m.net_profit)}`;
+      tip.hidden = false; tip.style.left = Math.min(e.clientX + 14, innerWidth - 220) + 'px'; tip.style.top = e.clientY + 14 + 'px';
+    });
+    svg.addEventListener('mouseleave', () => ($('#tip').hidden = true));
+  }
+}
+
+async function viewPnl(year) {
+  year = year || state.year || new Date().getFullYear(); state.year = year;
+  const d = await api('/api/pnl?year=' + year);
+  const row = (label, m) => `<tr><td>${label}</td><td class="r">${money(m.sales)}</td><td class="r">${money(m.cogs)}</td><td class="r">${money(m.gross_profit)}</td><td class="r">${money(m.expenses)}</td><td class="r">${money(m.net_profit)}</td><td class="r">${(m.gross_margin * 100).toFixed(1)}%</td><td class="r">${(m.net_margin * 100).toFixed(1)}%</td></tr>`;
+  $('#main').innerHTML = `<h1>Profit &amp; Loss - Monthly</h1><p class="sub">All amounts in ${d.currency}. Cancelled and returned sales are excluded; operating expenses only (initial expenses are separate).</p>
+  <div class="bar"><select id="yr">${d.years.map((y) => `<option ${Number(y) === Number(year) ? 'selected' : ''}>${y}</option>`).join('')}</select></div>
+  <div class="tblwrap"><table><thead><tr><th>Month</th><th class="r">Sales</th><th class="r">COGS</th><th class="r">Gross Profit</th><th class="r">Operating Expenses</th><th class="r">Net Profit</th><th class="r">Gross Margin</th><th class="r">Net Margin</th></tr></thead>
+  <tbody>${d.months.map((m) => row(MONTHS[m.month - 1] + ' ' + year, m)).join('')}</tbody><tfoot>${row('Total', d.totals).replace(/<td/g, '<td')}</tfoot></table></div>`;
+  $('#yr').onchange = (e) => viewPnl(e.target.value);
+}
+
+// ---------- generic table screen ----------
+function cell(t, c, row) {
+  const v = row[c.k];
+  switch (c.type) {
+    case 'money': return `<td class="r">${money(v)}</td>`;
+    case 'num': return `<td class="r">${numf(v)}</td>`;
+    case 'bool': return `<td>${v ? '<span class="badge b-yes">Yes</span>' : '<span class="badge b-no">No</span>'}</td>`;
+    case 'status': return `<td><span class="badge b-${esc(String(v).split(' ')[0])}">${esc(v)}</span></td>`;
+    default:
+      if (c.k === 'status' || c.k === 'stock_status') return `<td><span class="badge b-${esc(String(v).split(' ')[0])}">${esc(v)}</span></td>`;
+      return `<td>${esc(v)}</td>`;
+  }
+}
+async function viewTable(name) {
+  const t = META.tables[name];
+  const st = state[name] || (state[name] = { q: '', sort: null, dir: 1, filter: '' });
+  const { rows } = await api('/api/t/' + name);
+  const cols = t.list.map((k) => colDef(t, k));
+  const filterVals = t.filter ? [...new Set(rows.map((r) => r[t.filter]).filter(Boolean))].sort() : [];
+  $('#main').innerHTML = `<h1>${esc(t.title)}</h1><p class="sub"><span id="cnt"></span></p>
+    <div class="bar"><input id="q" type="search" placeholder="Search..." value="${esc(st.q)}">
+    ${t.filter ? `<select id="flt"><option value="">All ${esc(colDef(t, t.filter).label)}</option>${filterVals.map((v) => `<option ${v === st.filter ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>` : ''}
+    <span class="grow"></span><a href="/api/t/${name}/export.csv"><button type="button">Export CSV</button></a>
+    ${t.readonly ? '' : '<button class="pri" id="add">+ Add</button>'}</div>
+    <div class="tblwrap"><table><thead></thead><tbody></tbody><tfoot></tfoot></table></div><div class="note" id="more"></div>`;
+  const draw = () => {
+    let list = rows;
+    if (st.q) { const s = st.q.toLowerCase(); list = list.filter((r) => t.search.some((k) => String(r[k] ?? '').toLowerCase().includes(s))); }
+    if (st.filter) list = list.filter((r) => r[t.filter] === st.filter);
+    if (st.sort) { const k = st.sort; list = [...list].sort((a, b) => (a[k] > b[k] ? 1 : a[k] < b[k] ? -1 : 0) * st.dir); }
+    $('#cnt').textContent = `${list.length} of ${rows.length} records`;
+    $('thead', $('#main')).innerHTML = '<tr>' + cols.map((c) => `<th class="${['money', 'num'].includes(c.type) ? 'r' : ''}" data-k="${c.k}">${esc(c.label)}${st.sort === c.k ? (st.dir > 0 ? ' &#9650;' : ' &#9660;') : ''}</th>`).join('') +
+      (t.readonly ? '' : '<th></th>') + '</tr>';
+    const shown = list.slice(0, 1000);
+    $('tbody', $('#main')).innerHTML = shown.length ? shown.map((r) => `<tr data-id="${r.id}" class="${t.readonly ? '' : 'click'}">` + cols.map((c) => cell(t, c, r)).join('') +
+      (t.readonly ? '' : `<td class="act">${t.invoice ? `<button class="lnk" data-a="print">Invoice</button>` : ''}<button class="lnk" data-a="copy">Copy</button><button class="lnk dng" data-a="del">Delete</button></td>`) + '</tr>').join('')
+      : `<tr><td colspan="${cols.length + 1}" class="empty">No records${t.readonly ? '' : ' yet - click "+ Add" to create the first one'}.</td></tr>`;
+    $('#more').textContent = list.length > 1000 ? 'Showing the first 1000 - use search to narrow down.' : '';
+    const tf = $('tfoot', $('#main'));
+    if (t.totals && list.length) {
+      const mixed = new Set(list.map((r) => r.currency)).size > 1;
+      tf.innerHTML = '<tr>' + cols.map((c, i) => t.totals.includes(c.k) ? `<td class="r">${c.type === 'money' ? money(list.reduce((s, r) => s + (r[c.k] || 0), 0)) : numf(list.reduce((s, r) => s + (r[c.k] || 0), 0))}</td>` : `<td>${i === 0 ? 'Total' + (mixed ? ' (mixed currencies!)' : '') : ''}</td>`).join('') + (t.readonly ? '' : '<td></td>') + '</tr>';
+    } else tf.innerHTML = '';
+  };
+  draw();
+  $('#q').oninput = (e) => { st.q = e.target.value; draw(); };
+  if ($('#flt')) $('#flt').onchange = (e) => { st.filter = e.target.value; draw(); };
+  $('thead', $('#main')).onclick = (e) => { const th = e.target.closest('th'); if (!th || !th.dataset.k) return; st.dir = st.sort === th.dataset.k ? -st.dir : 1; st.sort = th.dataset.k; draw(); };
+  if (!t.readonly) {
+    $('#add').onclick = () => openForm(name, null);
+    $('tbody', $('#main')).onclick = async (e) => {
+      const tr = e.target.closest('tr[data-id]'); if (!tr) return;
+      const row = rows.find((r) => r.id === +tr.dataset.id);
+      const a = e.target.dataset.a;
+      if (a === 'del') {
+        if (!confirm('Delete this record permanently?')) return;
+        try { await api(`/api/t/${name}/${row.id}`, { method: 'DELETE' }); toast('Deleted'); route(); } catch (err) { alert(err.message); }
+      } else if (a === 'copy') openForm(name, row, true);
+      else if (a === 'print') location.hash = '#/invoice/' + encodeURIComponent(row.invoice_no);
+      else openForm(name, row);
+    };
+  }
+}
+
+// ---------- form ----------
+const fkLabel = {
+  products: (p) => `${p.sku} - ${p.name}${p.active ? '' : ' (inactive)'}`,
+  customers: (c) => c.name + (c.mobile ? ' (' + c.mobile + ')' : ''),
+  suppliers: (s) => s.name,
+};
+function fieldHTML(t, c, v) {
+  const id = 'f_' + c.k, req = c.req ? ' <i>*</i>' : '';
+  let input;
+  switch (c.type) {
+    case 'textarea': input = `<textarea id="${id}" rows="2">${esc(v)}</textarea>`; break;
+    case 'num': input = `<input id="${id}" type="number" step="any" value="${esc(v)}" inputmode="decimal">`; break;
+    case 'money': input = `<input id="${id}" type="number" step="0.01" value="${esc(v)}" inputmode="decimal">`; break;
+    case 'date': input = `<input id="${id}" type="date" value="${esc(v)}">`; break;
+    case 'bool': input = `<select id="${id}"><option value="1" ${v ? 'selected' : ''}>Yes</option><option value="0" ${!v ? 'selected' : ''}>No</option></select>`; break;
+    case 'enum': input = `<select id="${id}"><option value=""></option>${META.enums[c.opts].map((o) => `<option ${o === v ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>`; break;
+    case 'currency': input = `<input id="${id}" list="dl_cur" value="${esc(v)}" maxlength="5" style="text-transform:uppercase">`; break;
+    case 'fk': {
+      const item = LOOK[c.fk].find((x) => x.id === v);
+      input = `<input id="${id}" list="dl_${c.fk}" value="${esc(item ? fkLabel[c.fk](item) : '')}" placeholder="Type to search..." autocomplete="off">`; break;
+    }
+    default: input = `<input id="${id}" type="text" value="${esc(v)}" autocomplete="off">`;
+  }
+  return `<div class="${c.full ? 'full' : ''}"><label for="${id}">${esc(c.label)}${req}</label>${input}</div>`;
+}
+function dataLists() {
+  return `<datalist id="dl_cur">${META.currencies.map((c) => `<option value="${c}">`).join('')}</datalist>` +
+    Object.keys(fkLabel).map((k) => `<datalist id="dl_${k}">${LOOK[k].filter((x) => k !== 'products' || x.active).map((x) => `<option value="${esc(fkLabel[k](x))}">`).join('')}</datalist>`).join('');
+}
+async function openForm(name, row, copy, carry) {
+  const t = META.tables[name];
+  const editing = row && !copy;
+  const vals = {};
+  for (const c of t.cols) {
+    let v = row ? row[c.k] : c.default;
+    if (c.default === 'today') v = row ? row[c.k] : META.today;
+    if (c.default === 'CURRENCY') v = row ? row[c.k] : META.currency;
+    if (v == null) v = '';
+    vals[c.k] = v;
+  }
+  if (carry) Object.assign(vals, carry);
+  if (t.numbering && !editing && !vals[t.numbering.field]) vals[t.numbering.field] = (await api('/api/next/' + name)).next;
+  if (copy && t.numbering && !(t.multiLine && t.multiLine.includes(t.numbering.field))) vals[t.numbering.field] = (await api('/api/next/' + name)).next;
+  const ov = document.createElement('div'); ov.className = 'overlay';
+  ov.innerHTML = `<div class="modal"><h3>${editing ? 'Edit' : 'New'} - ${esc(t.label)}</h3><form id="frm" autocomplete="off"><div class="fgrid">${t.cols.map((c) => fieldHTML(t, c, vals[c.k])).join('')}</div>
+    <div class="summary" id="sum" hidden></div><div class="ferr" id="ferr"></div>
+    <div class="foot"><button type="button" id="cancel">Cancel</button>${!editing && t.multiLine ? '<button type="button" id="again">Save &amp; add another line</button>' : ''}<button class="pri" type="submit">Save</button></div></form>${dataLists()}</div>`;
+  document.body.appendChild(ov);
+  const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  $('#cancel', ov).onclick = close;
+  ov.addEventListener('mousedown', (e) => { if (e.target === ov) ov._md = true; });
+  const get = (c) => $('#f_' + c.k, ov);
+  const val = (k) => $('#f_' + k, ov) ? $('#f_' + k, ov).value : '';
+  const num = (k) => Number(val(k)) || 0;
+  const fkId = (c) => {
+    const s = get(c).value.trim(); if (!s) return '';
+    const hit = LOOK[c.fk].find((x) => fkLabel[c.fk](x) === s);
+    if (!hit) throw new Error(`Please pick "${c.label}" from the list.`);
+    return hit.id;
+  };
+  const collect = () => { const o = {}; for (const c of t.cols) o[c.k] = c.type === 'fk' ? fkId(c) : get(c).value; return o; };
+  const money2 = (n) => META.currency + ' ' + money(n);
+  const refresh = () => {
+    const s = $('#sum', ov); let h = '';
+    if (name === 'sales') { const net = num('qty') * num('unit_price_amount') - num('discount_amount'), cg = num('qty') * num('unit_cost_amount'); h = `<span>Net sales <b>${money2(net)}</b></span><span>COGS <b>${money2(cg)}</b></span><span>Gross profit <b>${money2(net - cg)}</b></span>`; }
+    else if (name === 'purchases') h = `<span>Total cost <b>${money2(num('qty') * num('unit_cost_amount') + num('tax_amount'))}</b></span>`;
+    else if (name === 'expenses' || name === 'initial_expenses') h = `<span>Total <b>${money2(num('amount') + num('tax_amount'))}</b></span>`;
+    s.innerHTML = h; s.hidden = !h;
+  };
+  ov.addEventListener('input', refresh);
+  const prod = () => { try { return LOOK.products.find((p) => fkLabel.products(p) === val('product_id')); } catch (e) { return null; } };
+  if ((name === 'sales' || name === 'purchases') && $('#f_product_id', ov)) {
+    $('#f_product_id', ov).addEventListener('change', () => {
+      const p = prod(); if (!p) return;
+      if (name === 'sales') { $('#f_unit_price_amount', ov).value = p.price; $('#f_unit_cost_amount', ov).value = p.cost; }
+      else $('#f_unit_cost_amount', ov).value = p.cost;
+      $('#f_currency', ov).value = p.currency; refresh();
+    });
+  }
+  refresh();
+  const save = async (again) => {
+    const err = $('#ferr', ov); err.textContent = '';
+    try {
+      const body = collect();
+      await api(editing ? `/api/t/${name}/${row.id}` : `/api/t/${name}`, { method: editing ? 'PUT' : 'POST', body });
+      toast('Saved'); close();
+      if (again) { const carry = {}; for (const k of t.multiLine) carry[k] = body[k]; await openForm(name, null, false, carry); }
+      route();
+    } catch (e) { err.textContent = e.message; }
+  };
+  $('#frm', ov).onsubmit = (e) => { e.preventDefault(); save(false); };
+  if ($('#again', ov)) $('#again', ov).onclick = () => save(true);
+  const first = ov.querySelector('input:not([type=date]),select'); if (first && !editing) setTimeout(() => (t.cols.find((c) => c.k === 'product_id') ? $('#f_product_id', ov) : first).focus(), 30);
+}
+
+// ---------- invoice ----------
+async function viewInvoice(no) {
+  const d = await api('/api/invoice/' + encodeURIComponent(no));
+  const c = d.currency;
+  $('#main').innerHTML = `<div class="bar noprint"><button onclick="history.back()">&larr; Back</button><span class="grow"></span><button class="pri" onclick="window.print()">Print / Save as PDF</button></div>
+  <div class="card inv"><h1>${esc(d.company.toUpperCase())}</h1><div style="color:var(--mute);letter-spacing:.2em;font-size:12px">INVOICE</div>
+  <div class="meta"><div><b>Bill to</b><br>${d.customer ? esc(d.customer.name) + '<br>' + esc(d.customer.mobile || '') + '<br>' + esc(d.customer.email || '') : 'Walk-in customer'}</div>
+  <div style="text-align:right"><b>${esc(d.invoice_no)}</b><br>Date: ${esc(d.date)}<br>Payment: ${esc(d.payment_method || '-')}<br>Status: ${esc(d.status)}</div></div>
+  <table><thead><tr><th>SKU</th><th>Item</th><th class="r">Qty</th><th class="r">Unit price</th><th class="r">Discount</th><th class="r">Amount</th></tr></thead><tbody>
+  ${d.lines.map((l) => `<tr><td>${esc(l.sku)}</td><td>${esc(l.product_name)}</td><td class="r">${numf(l.qty)}</td><td class="r">${money(l.unit_price_amount)}</td><td class="r">${money(l.discount_amount)}</td><td class="r">${money(l.net_sales_amount)}</td></tr>`).join('')}</tbody></table>
+  <div class="tot"><div><span>Subtotal</span><span>${c} ${money(d.gross)}</span></div><div><span>Discount</span><span>- ${c} ${money(d.discount)}</span></div><div class="g"><span>Total</span><span>${c} ${money(d.net)}</span></div></div>
+  <p style="margin-top:40px;text-align:center;color:var(--mute)">Thank you for choosing ${esc(d.company)}.</p></div>`;
+}
+
+// ---------- backup & help ----------
+async function viewBackup() {
+  const b = await api('/api/backup');
+  const links = b.lan.map((ip) => `<li><span class="mono">http://${esc(ip)}:${b.port}</span></li>`).join('');
+  $('#main').innerHTML = `<h1>Backup &amp; Help</h1><p class="sub">Keep your data safe and reach the app from other devices.</p>
+  <div class="two"><div class="card pad"><h2>Backups</h2><p class="note" style="margin-top:0">A backup is made automatically every day (last 30 kept in the <b>backups</b> folder). Download one regularly and keep it somewhere else too (USB drive, cloud drive).</p>
+  <div class="bar"><button class="pri" id="bk">Back up now</button><a href="/api/backup/download"><button type="button">Download a backup file</button></a></div>
+  <ul class="list">${b.files.slice(0, 10).map((f) => `<li><span class="mono">${esc(f.name)}</span><span>${(f.size / 1024).toFixed(0)} KB</span></li>`).join('') || '<li>No backups yet</li>'}</ul></div>
+  <div class="card pad help"><h2 style="margin-top:0">Open from another device</h2>
+  <p>On the same Wi-Fi / network use:</p><ul>${links || '<li>No network address found</li>'}</ul>
+  <p>From anywhere (coffee shop, mobile data): install <b>Tailscale</b> on this PC and on your phone/laptop, then open <span class="mono">http://&lt;this-PC-tailscale-name&gt;:${b.port}</span>. Do <b>not</b> open the port on your router.</p>
+  <p>Password: <b>${b.protected ? 'ON' : 'OFF'}</b>${b.protected ? '' : ' - set "password" in config.json and restart to turn it on.'}</p></div></div>`;
+  $('#bk').onclick = async () => { try { const r = await api('/api/backup', { method: 'POST' }); toast('Backup saved: ' + r.file); viewBackup(); } catch (e) { alert(e.message); } };
+}
+
+boot();

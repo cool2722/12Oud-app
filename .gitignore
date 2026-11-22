@@ -1,0 +1,11 @@
+# Business data and secrets
+data/*
+!data/.gitkeep
+backups/
+config.local.json
+tools/seed.json
+
+# Downloaded engine and logs
+runtime/
+*.log
+node_modules/
