@@ -98,3 +98,12 @@ code,.mono{font-family:ui-monospace,Consolas,monospace;background:#f1ede2;paddin
  .tblwrap{max-height:none}
  .bar input,.bar select{min-width:0;flex:1}
 }
+
+.qr{max-width:250px;margin:6px auto;padding:10px;background:#fff;border:1px solid var(--line);border-radius:12px}
+.qr svg{display:block;width:100%;height:auto}
+.bigaddr{font:700 30px/1.2 Georgia,serif;color:var(--gold);letter-spacing:.02em;word-break:break-all}
+.step{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-bottom:1px solid #f0ece2}
+.step:last-child{border:0}
+.step .n{flex:none;width:26px;height:26px;border-radius:50%;background:var(--gold);color:#fff;font-weight:700;display:grid;place-items:center}
+.step p{margin:2px 0 8px;color:var(--ink2)}
+.okmsg{color:var(--good);font-weight:600}

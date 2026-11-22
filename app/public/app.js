@@ -44,6 +44,7 @@ async function route() {
     else if (view === 'pnl') await viewPnl();
     else if (view === 'invoice') await viewInvoice(decodeURIComponent(parts.slice(1).join('/')));
     else if (view === 'backup') await viewBackup();
+    else if (view === 'phone') await viewPhone();
     else if (META.tables[view]) await viewTable(view);
     else location.hash = '#/dashboard';
     window.scrollTo(0, 0);
@@ -305,16 +306,44 @@ async function viewInvoice(no) {
 // ---------- backup & help ----------
 async function viewBackup() {
   const b = await api('/api/backup');
-  const links = b.lan.map((ip) => `<li><span class="mono">http://${esc(ip)}:${b.port}</span></li>`).join('');
   $('#main').innerHTML = `<h1>Backup &amp; Help</h1><p class="sub">Keep your data safe and reach the app from other devices.</p>
   <div class="two"><div class="card pad"><h2>Backups</h2><p class="note" style="margin-top:0">A backup is made automatically every day (last 30 kept in the <b>backups</b> folder). Download one regularly and keep it somewhere else too (USB drive, cloud drive).</p>
   <div class="bar"><button class="pri" id="bk">Back up now</button><a href="/api/backup/download"><button type="button">Download a backup file</button></a></div>
   <ul class="list">${b.files.slice(0, 10).map((f) => `<li><span class="mono">${esc(f.name)}</span><span>${(f.size / 1024).toFixed(0)} KB</span></li>`).join('') || '<li>No backups yet</li>'}</ul></div>
-  <div class="card pad help"><h2 style="margin-top:0">Open from another device</h2>
-  <p>On the same Wi-Fi / network use:</p><ul>${links || '<li>No network address found</li>'}</ul>
-  <p>From anywhere (coffee shop, mobile data): install <b>Tailscale</b> on this PC and on your phone/laptop, then open <span class="mono">http://&lt;this-PC-tailscale-name&gt;:${b.port}</span>. Do <b>not</b> open the port on your router.</p>
-  <p>Password: <b>${b.protected ? 'ON' : 'OFF'}</b>${b.protected ? '' : ' - set "password" in config.json and restart to turn it on.'}</p></div></div>`;
+  <div class="card pad help"><h2 style="margin-top:0">Use it on your phone</h2>
+  <p>Open the <a href="#/phone"><b>Phone &amp; Setup</b></a> page: scan the QR code with your phone camera. Nothing to type.</p>
+  <p>Password: <b>${b.protected ? 'ON' : 'OFF'}</b></p></div></div>`;
   $('#bk').onclick = async () => { try { const r = await api('/api/backup', { method: 'POST' }); toast('Backup saved: ' + r.file); viewBackup(); } catch (e) { alert(e.message); } };
+}
+
+// ---------- phone & setup ----------
+async function viewPhone() {
+  const p = await api('/api/phone');
+  const main = p.addresses[0] ? p.addresses[0].url : p.friendly;
+  const nice = p.hostname + (p.port === 80 ? '' : ':' + p.port);
+  let qr = '<div class="note">QR code could not be drawn.</div>';
+  try { const q = qrcode(0, 'M'); q.addData(main); q.make(); qr = q.createSvgTag({ cellSize: 6, margin: 3, scalable: true, alt: 'QR code to open 12Oud on your phone' }); } catch (e) { /* keep fallback */ }
+  const canSetup = p.local && p.windows;
+  $('#main').innerHTML = `<h1>Phone &amp; Setup</h1><p class="sub">Use 12Oud on your phone - no numbers to type.</p>
+  <div class="two"><div class="card pad" style="text-align:center"><h2>Open on your phone</h2>
+    <div class="qr">${qr}</div><p><b>Scan this with your phone's camera</b></p>
+    <p class="note">Your phone must be on the <b>same Wi-Fi</b> as this PC.</p>
+    <p style="margin:18px 0 4px">Or type this in your phone's browser:</p><div class="bigaddr">${esc(nice)}</div>
+    <p class="note">Names work on iPhone, Mac and Windows. Some Android phones cannot use names - just scan the code.</p>
+    ${p.addresses.length ? `<p class="note">Number address: ${p.addresses.map((x) => `<span class="mono">${esc(x.url)}</span>`).join(' ')}</p>` : '<p class="warnbox">No network found - connect this PC to Wi-Fi or a cable.</p>'}</div>
+  <div class="card pad"><h2>If something does not work</h2>
+    ${canSetup ? `<div class="step"><span class="n">1</span><div><b>Phone cannot open the page?</b><p>Windows may be blocking other devices. Click the button, then choose <b>Yes</b> when Windows asks.</p><button class="pri" id="fw">Fix phone connection</button> <span id="fwm"></span></div></div>
+    <div class="step"><span class="n">2</span><div><b>Start 12Oud automatically</b><p>12Oud opens by itself when you sign in to Windows.</p><button id="as"></button> <span id="asm"></span></div></div>
+    <div class="step"><span class="n">3</span><div><b>Close the app</b><p>Stops 12Oud on this PC (your data stays safe).</p><button class="dng" id="qt">Close 12Oud</button></div></div>`
+    : '<p class="note">These buttons only work on the Windows PC that runs 12Oud. Open this page there.</p>'}
+  </div></div>`;
+  if (!canSetup) return;
+  const asBtn = $('#as'); let on = p.autostart;
+  const paint = () => (asBtn.textContent = on ? 'Turned ON - click to turn off' : 'Turn on');
+  paint();
+  asBtn.onclick = async () => { try { const r = await api('/api/autostart', { method: 'POST', body: { enable: !on } }); on = r.autostart; paint(); $('#asm').innerHTML = `<span class="okmsg">${on ? 'Done - it will start with Windows.' : 'Turned off.'}</span>`; } catch (e) { alert(e.message); } };
+  $('#fw').onclick = async () => { $('#fwm').textContent = 'Waiting for your answer in the Windows box...'; try { await api('/api/firewall', { method: 'POST' }); $('#fwm').innerHTML = '<span class="okmsg">Done! Try your phone again.</span>'; } catch (e) { $('#fwm').textContent = ''; alert(e.message); } };
+  $('#qt').onclick = async () => { if (!confirm('Close 12Oud? Other devices will stop working until you open it again.')) return; try { await api('/api/quit', { method: 'POST' }); } catch (e) { /* closing */ } $('#main').innerHTML = '<div class="empty"><h2>12Oud is closed.</h2><p>Double-click the 12Oud icon on your Desktop to open it again.</p></div>'; };
 }
 
 boot();

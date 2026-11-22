@@ -260,7 +260,7 @@ const NAV = [
   { group: 'Trade', items: [['sales', 'Sales'], ['purchases', 'Purchases'], ['inventory', 'Inventory'], ['products', 'Products']] },
   { group: 'Money', items: [['expenses', 'Expenses'], ['initial_expenses', 'Initial Expenses'], ['customer_receipts', 'Customer Receipts'], ['supplier_payments', 'Supplier Payments'], ['cash_bank', 'Cash & Bank']] },
   { group: 'People', items: [['customers', 'Customers'], ['suppliers', 'Suppliers']] },
-  { group: 'System', items: [['backup', 'Backup & Help']] },
+  { group: 'System', items: [['phone', 'Phone & Setup'], ['backup', 'Backup & Help']] },
 ];
 
 const DDL = `

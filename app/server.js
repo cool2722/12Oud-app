@@ -5,7 +5,8 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
+const mdns = require('./mdns');
 const { DatabaseSync } = require('node:sqlite');
 const { TABLES, NAV, ENUMS, CURRENCIES, DDL, VIEWS } = require('./schema');
 
@@ -16,9 +17,11 @@ const PUBLIC = path.join(__dirname, 'public');
 const DB_FILE = process.env.OUD_DB || path.join(DATA, '12oud.db');
 
 function readJSON(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return {}; } }
-const cfg = Object.assign({ port: 8080, host: '0.0.0.0', password: '', company: '12Oud Qatar', currency: 'QAR' },
-  readJSON(path.join(ROOT, 'config.json')));
-if (process.env.OUD_PORT) cfg.port = Number(process.env.OUD_PORT);
+const cfg = Object.assign({ port: 80, fallbackPort: 8080, host: '0.0.0.0', hostname: '12oud', password: '', company: '12Oud Qatar', currency: 'QAR' },
+  readJSON(path.join(ROOT, 'config.json')), readJSON(path.join(ROOT, 'config.local.json'))); // config.local.json = your private overrides (not in git)
+if (process.env.OUD_PORT) { cfg.port = Number(process.env.OUD_PORT); cfg.fallbackPort = 0; }
+let activePort = cfg.port;
+process.title = '12Oud - keep this window open (you can minimise it)';
 
 fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
 fs.mkdirSync(BACKUPS, { recursive: true });
@@ -204,6 +207,25 @@ function csv(t, rows) {
 async function api(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean).slice(1); // after "api"
   const [a, b, c] = parts, m = req.method;
+  if (a === 'phone') {
+    const ips = lanInfo(), host = cfg.hostname + '.local';
+    return send(res, 200, { hostname: host, friendly: urlFor(host), port: activePort, addresses: ips.map((i) => ({ name: i.name, url: urlFor(i.address) })),
+      local: isLocal(req), windows: process.platform === 'win32', autostart: autostartOn() });
+  }
+  if (a === 'autostart' && m === 'POST') {
+    needLocal(req); if (process.platform !== 'win32') throw new Bad('Auto-start is only available on Windows.');
+    const on = (await readBody(req)).enable ? true : false, lnk = startupLnk();
+    if (!lnk) throw new Bad('Could not find the Windows Startup folder.');
+    if (on) await ps(SHORTCUT_PS, { LNK: lnk, NODEEXE: process.execPath, SERVER: __filename, EXTRA: '', ROOT, ICON: path.join(PUBLIC, '12oud.ico') });
+    else { try { fs.unlinkSync(lnk); } catch (e) { /* already gone */ } }
+    return send(res, 200, { autostart: autostartOn() });
+  }
+  if (a === 'firewall' && m === 'POST') {
+    needLocal(req); if (process.platform !== 'win32') throw new Bad('This is only needed on Windows.');
+    try { await ps(FW_PS, { NODEEXE: process.execPath }); } catch (e) { throw new Bad('Windows permission was not given (or was cancelled). Click the button again and choose Yes.'); }
+    return send(res, 200, { ok: true });
+  }
+  if (a === 'quit' && m === 'POST') { needLocal(req); send(res, 200, { ok: true }); setTimeout(() => process.exit(0), 300); return; }
   if (a === 'meta') return send(res, 200, { company: cfg.company, currency: cfg.currency, currencies: CURRENCIES, enums: ENUMS, nav: NAV, tables: TABLES, today: today() });
   if (a === 'lookups') {
     return send(res, 200, {
@@ -225,7 +247,7 @@ async function api(req, res, url) {
     if (m === 'POST') { const f = backup('manual'); return send(res, 200, { ok: true, file: path.basename(f) }); }
     const files = fs.readdirSync(BACKUPS).filter((f) => f.endsWith('.db') && !f.startsWith('_')).sort().reverse()
       .map((f) => ({ name: f, size: fs.statSync(path.join(BACKUPS, f)).size }));
-    return send(res, 200, { files, lan: lanAddresses(), port: cfg.port, protected: !!cfg.password });
+    return send(res, 200, { files, lan: lanAddresses(), port: activePort, protected: !!cfg.password });
   }
   if (a === 'next') return send(res, 200, { next: nextNumber(tbl(b)) });
   if (a === 't') {
@@ -273,11 +295,28 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-function lanAddresses() {
+// ---------- network helpers ----------
+function lanInfo() {
   const out = [];
-  for (const list of Object.values(os.networkInterfaces()))
-    for (const i of list || []) if (i.family === 'IPv4' && !i.internal) out.push(i.address);
-  return out;
+  for (const [name, list] of Object.entries(os.networkInterfaces()))
+    for (const i of list || []) if (i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.')) out.push({ name, address: i.address, netmask: i.netmask });
+  const bad = /vethernet|wsl|virtualbox|vmware|vbox|hyper-v|docker|tailscale|zerotier|bluetooth/i;
+  const score = (x) => (bad.test(x.name) ? 100 : 0) + (x.address.startsWith('192.168.') ? 0 : x.address.startsWith('10.') ? 1 : x.address.startsWith('172.') ? 2 : 3);
+  return out.sort((a, b) => score(a) - score(b));
+}
+const lanAddresses = () => lanInfo().map((i) => i.address);
+const urlFor = (host) => 'http://' + host + (activePort === 80 ? '' : ':' + activePort);
+const isLocal = (req) => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+function needLocal(req) { if (!isLocal(req)) throw new Bad('This can only be done on the computer that runs 12Oud.', 403); }
+
+// Windows helpers (auto-start shortcut, firewall) - PowerShell, no admin needed except the firewall button
+const startupLnk = () => (process.env.APPDATA ? path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', '12Oud.lnk') : null);
+const autostartOn = () => { const f = startupLnk(); return !!(f && process.platform === 'win32' && fs.existsSync(f)); };
+const SHORTCUT_PS = "$q=[char]34; $s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK); $s.TargetPath=$env:NODEEXE; $s.Arguments='--no-warnings '+$q+$env:SERVER+$q+$env:EXTRA; $s.WorkingDirectory=$env:ROOT; $s.IconLocation=$env:ICON; $s.WindowStyle=7; $s.Description='12Oud Qatar Management System'; $s.Save()";
+const FW_PS = "$q=[char]34; Start-Process -FilePath cmd.exe -Verb RunAs -WindowStyle Hidden -ArgumentList ('/c netsh advfirewall firewall delete rule name=12Oud >nul 2>&1 & netsh advfirewall firewall add rule name=12Oud dir=in action=allow program='+$q+$env:NODEEXE+$q+' enable=yes profile=any')";
+function ps(script, env) {
+  return new Promise((resolve, reject) => execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    { env: Object.assign({}, process.env, env), windowsHide: true, timeout: 60000 }, (err, out, errout) => (err ? reject(new Error(String(errout || err.message).trim())) : resolve(out))));
 }
 function openBrowser(url) {
   if (!process.argv.includes('--open')) return;
@@ -287,20 +326,42 @@ function openBrowser(url) {
   } catch (e) { /* ignore */ }
 }
 
-server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') {
-    console.log(`\n12Oud is already running on port ${cfg.port} - opening it in your browser.`);
-    openBrowser(`http://localhost:${cfg.port}`);
-    setTimeout(() => process.exit(0), 1500);
-  } else { console.error(e); process.exit(1); }
+// ---------- start up ----------
+const candidates = [...new Set([cfg.port, cfg.fallbackPort].map(Number).filter(Boolean))];
+let attempt = 0;
+const ping = (port) => new Promise((resolve) => {
+  const r = http.get({ host: '127.0.0.1', port, path: '/api/ping', timeout: 800 }, (res) => {
+    let b = ''; res.on('data', (d) => (b += d)); res.on('end', () => resolve(res.statusCode === 200 && b.includes('"ok":true')));
+  });
+  r.on('error', () => resolve(false)); r.on('timeout', () => { r.destroy(); resolve(false); });
 });
-server.listen(cfg.port, cfg.host, () => {
+function listen() { activePort = candidates[attempt]; server.listen(activePort, cfg.host); }
+
+server.on('listening', () => {
   dailyBackup(); setInterval(dailyBackup, 3600 * 1000);
+  mdns.start(cfg.hostname, lanInfo, (m) => console.log('  ' + m));
+  const ips = lanInfo();
   console.log(`\n  ${cfg.company} Management System is running.\n`);
-  console.log(`  On this PC:        http://localhost:${cfg.port}`);
-  for (const ip of lanAddresses()) console.log(`  On your network:   http://${ip}:${cfg.port}`);
-  console.log(`  Password:          ${cfg.password ? 'ON' : 'off (set "password" in config.json to turn on)'}`);
+  console.log(`  On this PC:       ${urlFor('localhost')}`);
+  console.log(`  On your phone:    ${urlFor(cfg.hostname + '.local')}   (same Wi-Fi - or open the "Phone & Setup" page for a QR code)`);
+  if (ips[0]) console.log(`  Or by number:     ${urlFor(ips[0].address)}`);
+  console.log(`  Password:         ${cfg.password ? 'ON' : 'off'}`);
   console.log('\n  Keep this window open (you can minimise it). Close it to stop the app.\n');
-  openBrowser(`http://localhost:${cfg.port}`);
+  openBrowser(urlFor('localhost'));
 });
+server.on('error', (e) => {
+  if ((e.code === 'EADDRINUSE' || e.code === 'EACCES') && attempt + 1 < candidates.length) { attempt++; return listen(); }
+  if (e.code === 'EADDRINUSE' || e.code === 'EACCES') console.error(`\n  Another program is using port ${candidates.join(' and ')}. Close it, or choose another "port" in config.local.json.\n`);
+  else console.error(e);
+  process.exit(1);
+});
+(async () => {
+  for (const p of candidates) {
+    if (await ping(p)) { // already running: just open it
+      console.log('\n  12Oud is already running - opening it in your browser.\n');
+      activePort = p; openBrowser(urlFor('localhost')); setTimeout(() => process.exit(0), 1500); return;
+    }
+  }
+  listen();
+})();
 process.on('SIGINT', () => process.exit(0));
