@@ -29,22 +29,38 @@ function Test-Node([string]$exe) {
   return $false
 }
 
+function Get-LatestLts([string]$arch) {
+  try {
+    $json = (Invoke-WebRequest -Uri 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 60).Content
+    if ($json -is [byte[]]) { $json = [Text.Encoding]::UTF8.GetString($json) }
+    foreach ($e in ($json | ConvertFrom-Json)) {
+      if ($e.lts -and ($e.files -contains ('win-' + $arch + '-zip'))) { return $e.version }
+    }
+  } catch {}
+  return $null
+}
+
+# Downloads the newest LTS Node.js, keeps ONLY node.exe (in runtime\node), deletes everything else.
 function Get-PortableNode {
   $arch = 'x64'
   if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { $arch = 'arm64' }
-  $pattern = 'node-v24\.\d+\.\d+-win-' + $arch + '\.zip\s*$'
-  foreach ($base in @('https://nodejs.org/dist/latest-v24.x/', 'https://nodejs.org/dist/v24.22.3/')) {
-    $tmp = Join-Path $env:TEMP ('12oud-' + [guid]::NewGuid().ToString('N'))
+  $versions = @()
+  $latest = Get-LatestLts $arch
+  if ($latest) { $versions += $latest }
+  $versions += 'v24.22.3'   # safety net if the version list cannot be read
+  foreach ($ver in ($versions | Select-Object -Unique)) {
+    $base = 'https://nodejs.org/dist/' + $ver + '/'
+    $file = 'node-' + $ver + '-win-' + $arch + '.zip'
+    $tmp  = Join-Path $env:TEMP ('12oud-' + [guid]::NewGuid().ToString('N'))
     try {
       $sums = (Invoke-WebRequest -Uri ($base + 'SHASUMS256.txt') -UseBasicParsing -TimeoutSec 60).Content
       if ($sums -is [byte[]]) { $sums = [Text.Encoding]::UTF8.GetString($sums) }
-      $line = ($sums -split "`n") | Where-Object { $_ -match $pattern } | Select-Object -First 1
+      $line = ($sums -split "`n") | Where-Object { $_.Trim().EndsWith($file) } | Select-Object -First 1
       if (-not $line) { continue }
-      $bits = $line.Trim() -split '\s+'
-      $hash = $bits[0]; $file = $bits[1]
+      $hash = ($line.Trim() -split '\s+')[0]
       New-Item -ItemType Directory -Force -Path $tmp | Out-Null
       $zip = Join-Path $tmp $file
-      Info 'Downloading (about 30 MB, one time only)...'
+      Info ('Downloading Node.js ' + $ver + ' (about 30 MB, one time only)...')
       Invoke-WebRequest -Uri ($base + $file) -OutFile $zip -UseBasicParsing -TimeoutSec 900
       if ((Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower() -ne $hash.ToLower()) { throw 'The download was damaged.' }
       Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -109,13 +125,12 @@ try {
   # ---- 1. the engine ----
   Step 1 'Getting the engine ready'
   $node = $null
-  if ((Test-Path $NodeExe) -and (Test-Node $NodeExe)) { $node = $NodeExe }
+  $sys = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($sys -and (Test-Node $sys.Source)) { $node = $sys.Source; Info 'Node.js is already on this PC - using it.' }
+  if (-not $node -and (Test-Path $NodeExe) -and (Test-Node $NodeExe)) { $node = $NodeExe }
   if (-not $node) {
-    if (Get-PortableNode) { if (Test-Node $NodeExe) { $node = $NodeExe } }
-  }
-  if (-not $node) {
-    $sys = Get-Command node -ErrorAction SilentlyContinue
-    if ($sys -and (Test-Node $sys.Source)) { $node = $sys.Source; Info 'Using the Node.js already installed on this PC.' }
+    Info 'Node.js was not found on this PC - getting the latest LTS version.'
+    if ((Get-PortableNode) -and (Test-Node $NodeExe)) { $node = $NodeExe }
   }
   if (-not $node) { throw 'Could not get the engine. Please check that this PC is connected to the internet, then run START HERE again.' }
   Good 'Engine ready.'

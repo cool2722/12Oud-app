@@ -1,33 +1,46 @@
 # 12Oud Qatar - Management System
 
 Sales, purchases, inventory, expenses, customers, suppliers, cash & bank, and Profit & Loss - in a simple
-web app that runs on **your own Windows PC**. Open it from the PC, your phone or any laptop on the same Wi-Fi.
+web app that runs on **your own Windows PC**. Use it from that PC, your phone or any laptop on the same Wi-Fi.
 
 No installing, no accounts, no technical knowledge needed.
 
-## Start it (3 steps)
+## Quick read
 
-1. Get this folder onto the PC (`git clone <repo-url>`, or download the ZIP).
-   *If you downloaded a ZIP:* right-click the ZIP > **Properties** > tick **Unblock** > OK, **then** unzip it.
-2. Put your data file in the `data` folder: `data\12oud.db`. (No file? The app starts empty and you can add everything yourself.)
-3. Double-click **`START HERE.bat`**.
+**1. Start it (first time only)**
 
-That is all. It gets what it needs by itself (a one-time ~30 MB download, internet required), puts a **12Oud icon on the
-Desktop**, double-clicks it for you and opens the dashboard. Next time just double-click the Desktop icon.
+**Needs Git.** Not installed yet? [Click here to install it](tools/Install%20Git.bat) (on the page that opens, click the download icon, then double-click the file; or get it from [git-scm.com](https://git-scm.com/download/win)). After installing, open a **new** Command Prompt.
 
-> If Windows asks about the firewall, click **Allow**.
+Open **Command Prompt** where you want the folder and run this one line:
 
-## Use it on your phone
+```
+git clone <repo-url> 12Oud-app && "12Oud-app\START HERE.bat"
+```
 
-In the app open **Phone & Setup** (left menu) and scan the QR code with your phone camera (same Wi-Fi as the PC).
-Or type **`12oud.local`** in the phone browser (works on iPhone, Mac, Windows; some Android phones need the QR code).
+(Or clone as usual and double-click **`START HERE.bat`**.)
 
-Phone cannot connect? On **Phone & Setup** click **Fix phone connection** and answer **Yes**.
-Want it to open by itself when the PC starts? Same page: **Start 12Oud automatically**.
+Expect the `START HERE` to run for about a minute. It does everything by itself: gets what the app needs,
+puts a **12Oud icon on your Desktop**, starts the app and opens the dashboard.
+If Windows asks about the firewall, click **Allow**.
+
+**2. Next time**
+
+Double-click the **12Oud icon on your Desktop**. Keep the small black window open (you can minimise it) - closing it stops the app.
+
+**3. Use it on your phone**
+
+1. Your phone and this PC must be on the **same Wi-Fi / internet connection**.
+2. In the app, open **Phone & Setup** (left menu).
+3. Scan the QR code with your phone camera. Or type **`12oud.local`** in the phone's browser.
+
+**4. Something not working?**
+
+See [Troubleshooting](#troubleshooting) near the end.
 
 ## Your data
 
 * Everything lives in one file: `data/12oud.db`. It is **not** in git (see `.gitignore`).
+* To start with your existing data, put that file in the `data` folder **before** the first start. No file = the app starts empty.
 * A backup is made every day into `backups/` (last 30 kept). **Backup & Help** page: back up now / download a backup.
 * To move to another PC: copy `data/12oud.db` there.
 * To restore: close the app, copy a backup over `data/12oud.db` (rename it to `12oud.db`), start the app.
@@ -55,8 +68,8 @@ Defaults are in `config.json`. To change something privately create **`config.lo
 | `Stop 12Oud.bat` | stop the app (or use **Phone & Setup > Close 12Oud**) |
 | `app/` | the program (server + web pages) |
 | `data/`, `backups/` | your database and daily backups (not in git) |
-| `runtime/` | the engine downloaded by setup (not in git) |
-| `tools/` | setup script, Excel import, advanced auto-start |
+| `runtime/` | the engine downloaded by setup, if the PC had none (not in git) |
+| `tools/` | setup script, Git installer, Excel import, advanced auto-start |
 
 ## How the numbers work
 
@@ -69,11 +82,37 @@ Defaults are in `config.json`. To change something privately create **`config.lo
 
 ## Troubleshooting
 
-* **Windows blocks a file (Smart App Control):** unblock the ZIP before unzipping (step 1), or use `git clone`
-  (files cloned with git are not marked as downloaded).
-* **"Port busy":** another program uses port 80 and 8080 - set other numbers in `config.local.json`.
-* **Setup says it could not get the engine:** the PC needs internet once. Or install Node.js 24+ from nodejs.org and run START HERE again.
-* **Rebuild from the original Excel data** (erases current data): `runtime\node\node.exe tools\import.js` (needs `tools/seed.json`).
+**Setup says it could not get the engine**
+The PC needs internet once. `START HERE` uses the Node.js already on the PC; if there is none, it downloads the
+latest LTS version (about 30 MB) and keeps only `node.exe` in `runtime/`. Nothing is installed. If the download
+keeps failing, install Node.js LTS from nodejs.org and run `START HERE` again.
+
+**Windows blocks a file ("Smart App Control" / "Windows protected your PC")**
+This happens with files from a downloaded ZIP, because Windows marks them as untrusted. `git clone` does not have this problem.
+If you use a ZIP: right-click the ZIP > Properties > tick **Unblock** > OK, and only then unzip it.
+`START HERE` clears the mark on all the other files by itself.
+
+**The Desktop icon stopped working**
+Run `START HERE.bat` again - it repairs the icon. (This can happen after Node.js is updated or the folder is moved.)
+
+**My phone cannot open the app**
+* Check the phone is on the **same Wi-Fi** as the PC, and the PC is switched on with the app running.
+* In the app open **Phone & Setup**, click **Fix phone connection** and answer **Yes** when Windows asks.
+* Some Android phones cannot use names like `12oud.local` - scan the QR code instead.
+
+**The address needs `:8080`**
+Another program on the PC already uses port 80, so 12Oud switched to 8080. The **Phone & Setup** page always shows the right address.
+To use other numbers, set `port` / `fallbackPort` in `config.local.json`.
+
+**Start the app automatically**
+* Easy way: **Phone & Setup > Start 12Oud automatically** (opens when you sign in to Windows).
+* Always-on PC, even before anyone signs in: run the files in `tools/advanced/` (right-click > Run as administrator).
+
+**Stop the app**
+Close the black window, or **Phone & Setup > Close 12Oud**, or run `Stop 12Oud.bat`.
+
+**Rebuild from the original Excel data (erases current data)**
+`runtime\node\node.exe tools\import.js` (needs `tools/seed.json`).
 
 ## For developers
 
