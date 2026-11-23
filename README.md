@@ -9,7 +9,7 @@ No installing, no accounts, no technical knowledge needed.
 
 **1. Start it (first time only)**
 
-**Needs Git.** Not installed yet? [Click here to install it](tools/Install%20Git.bat) (on the page that opens, click the download icon, then double-click the file; or get it from [git-scm.com](https://git-scm.com/download/win)). After installing, open a **new** Command Prompt.
+**Needs Git.** Not installed yet? [Click here to install it](tools/install%20git.bat) (on the page that opens, click the download icon, then double-click the file; or get it from [git-scm.com](https://git-scm.com/download/win)). After installing, open a **new** Command Prompt.
 
 Open **Command Prompt** where you want the folder and run this one line:
 
