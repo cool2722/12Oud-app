@@ -28,7 +28,6 @@ fs.mkdirSync(BACKUPS, { recursive: true });
 const db = new DatabaseSync(DB_FILE);
 db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
 db.exec(DDL);
-db.exec(VIEWS);
 
 // ---------- helpers ----------
 class Bad extends Error { constructor(m, code = 400) { super(m); this.code = code; } }
@@ -37,6 +36,23 @@ const q = (sql, ...p) => db.prepare(sql).all(...p);
 const q1 = (sql, ...p) => db.prepare(sql).get(...p);
 const run = (sql, ...p) => db.prepare(sql).run(...p);
 const tbl = (name) => { const t = TABLES[name]; if (!t) throw new Bad('Unknown table', 404); return t; };
+
+// Keeps an existing database in step with schema.js: new columns/tables are added automatically, nothing is deleted.
+// Every table also gets an `extra` column that stores custom fields (extra Excel columns) as JSON.
+function ensureSchema() {
+  const TYPE = { text: 'TEXT', textarea: 'TEXT', date: 'TEXT', enum: 'TEXT', currency: `TEXT NOT NULL DEFAULT '${cfg.currency}'`,
+    num: 'REAL NOT NULL DEFAULT 0', money: 'REAL NOT NULL DEFAULT 0', bool: 'INTEGER NOT NULL DEFAULT 0', fk: 'INTEGER' };
+  const seen = new Set();
+  for (const t of Object.values(TABLES)) {
+    if (seen.has(t.db)) continue; seen.add(t.db);
+    const have = new Set(q(`PRAGMA table_info(${t.db})`).map((r) => r.name));
+    if (!have.size) { db.exec(`CREATE TABLE ${t.db} (id INTEGER PRIMARY KEY, ${t.cols.map((c) => `${c.k} ${TYPE[c.type]}`).join(', ')}, extra TEXT)`); continue; }
+    for (const c of t.cols) if (!have.has(c.k)) db.exec(`ALTER TABLE ${t.db} ADD COLUMN ${c.k} ${TYPE[c.type]}`);
+    if (!have.has('extra')) db.exec(`ALTER TABLE ${t.db} ADD COLUMN extra TEXT`);
+  }
+}
+ensureSchema();
+db.exec(VIEWS);
 
 function coerce(c, v) {
   switch (c.type) {
@@ -74,8 +90,22 @@ function buildValues(t, body, isNew) {
     if (c.req && (v === null || v === '')) throw new Bad(`${c.label} is required`);
     out[c.k] = v;
   }
+  if (body.extra !== undefined) {
+    const ex = {};
+    for (const [k, v] of Object.entries(body.extra || {})) { const key = String(k).trim().slice(0, 60); if (key && v !== '' && v != null) ex[key] = v; }
+    out.extra = Object.keys(ex).length ? JSON.stringify(ex) : null;
+  }
   if (t.fixed) Object.assign(out, t.fixed);
   return out;
+}
+function insertRow(t, v) {
+  const names = Object.keys(v);
+  return run(`INSERT INTO ${t.db} (${names.join(',')}) VALUES (${names.map(() => '?').join(',')})`, ...names.map((n) => v[n])).lastInsertRowid;
+}
+function withExtra(r) {
+  if (!r) return r;
+  if (typeof r.extra === 'string') { try { r.extra = JSON.parse(r.extra); } catch (e) { r.extra = {}; } } else r.extra = {};
+  return r;
 }
 
 function friendly(e, verb) {
@@ -89,11 +119,11 @@ function friendly(e, verb) {
   return m;
 }
 
-const rowQuery = (t, id) => q1(`SELECT * FROM ${t.view} WHERE id = ?`, id);
+const rowQuery = (t, id) => withExtra(q1(`SELECT * FROM ${t.view} WHERE id = ?`, id));
 
 function listRows(t) {
   const where = t.fixed ? ` WHERE kind = '${t.fixed.kind}'` : '';
-  return q(`SELECT * FROM ${t.view}${where} ORDER BY ${t.order}`);
+  return q(`SELECT * FROM ${t.view}${where} ORDER BY ${t.order}`).map(withExtra);
 }
 
 // ---------- reports ----------
@@ -158,8 +188,9 @@ function invoice(no) {
 
 // ---------- backups ----------
 function backup(tag) {
-  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16);
-  const file = path.join(BACKUPS, `12oud-${tag || 'manual'}-${stamp}.db`);
+  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+  let file = path.join(BACKUPS, `12oud-${tag || 'manual'}-${stamp}.db`), n = 2;
+  while (fs.existsSync(file)) file = path.join(BACKUPS, `12oud-${tag || 'manual'}-${stamp}-${n++}.db`);
   db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   return file;
 }
@@ -199,14 +230,30 @@ function authorized(req) {
 }
 function csv(t, rows) {
   const keys = t.list;
-  const labels = keys.map((k) => ([...t.cols, ...t.computed].find((c) => c.k === k) || { label: k }).label);
+  const custom = [...new Set(rows.flatMap((r) => Object.keys(r.extra || {})))];
+  const labels = [...keys.map((k) => ([...t.cols, ...t.computed].find((c) => c.k === k) || { label: k }).label), ...custom];
   const esc = (v) => { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-  return '﻿' + [labels.map(esc).join(','), ...rows.map((r) => keys.map((k) => esc(r[k])).join(','))].join('\r\n');
+  return '﻿' + [labels.map(esc).join(','), ...rows.map((r) => [...keys.map((k) => esc(r[k])), ...custom.map((k) => esc((r.extra || {})[k]))].join(','))].join('\r\n');
 }
+
+function readRaw(req, max) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let n = 0;
+    req.on('data', (d) => { n += d.length; if (n > max) { reject(new Bad('That file is too large (limit 30 MB).')); req.destroy(); return; } chunks.push(d); });
+    req.on('end', () => resolve(Buffer.concat(chunks))); req.on('error', reject);
+  });
+}
+const importer = require('./importer')({ db, TABLES, buildValues, nextNumber, insertRow, backup, cfg });
 
 async function api(req, res, url) {
   const parts = url.pathname.split('/').filter(Boolean).slice(1); // after "api"
   const [a, b, c] = parts, m = req.method;
+  if (a === 'import' && m === 'POST') {
+    const buf = await readRaw(req, 30e6);
+    const apply = url.searchParams.get('apply') === '1', mode = url.searchParams.get('mode') === 'replace' ? 'replace' : 'add';
+    if (apply) backup('before-import');
+    try { return send(res, 200, importer.run(buf, { apply, mode })); } catch (e) { throw new Bad(e.message); }
+  }
   if (a === 'phone') {
     const ips = lanInfo(), host = cfg.hostname + '.local';
     return send(res, 200, { hostname: host, friendly: urlFor(host), port: activePort, addresses: ips.map((i) => ({ name: i.name, url: urlFor(i.address) })),
@@ -225,7 +272,7 @@ async function api(req, res, url) {
     try { await ps(FW_PS, { NODEEXE: process.execPath }); } catch (e) { throw new Bad('Windows permission was not given (or was cancelled). Click the button again and choose Yes.'); }
     return send(res, 200, { ok: true });
   }
-  if (a === 'quit' && m === 'POST') { needLocal(req); send(res, 200, { ok: true }); setTimeout(() => process.exit(0), 300); return; }
+  if (a === 'quit' && m === 'POST') { needLocal(req); send(res, 200, { ok: true }); setTimeout(shutdown, 400); return; }
   if (a === 'meta') return send(res, 200, { company: cfg.company, currency: cfg.currency, currencies: CURRENCIES, enums: ENUMS, nav: NAV, tables: TABLES, today: today() });
   if (a === 'lookups') {
     return send(res, 200, {
@@ -258,9 +305,7 @@ async function api(req, res, url) {
     try {
       if (m === 'POST') {
         const v = buildValues(t, await readBody(req), true);
-        const names = Object.keys(v);
-        const r = run(`INSERT INTO ${t.db} (${names.join(',')}) VALUES (${names.map(() => '?').join(',')})`, ...names.map((n) => v[n]));
-        return send(res, 200, { row: rowQuery(t, Number(r.lastInsertRowid)) });
+        return send(res, 200, { row: rowQuery(t, Number(insertRow(t, v))) });
       }
       if (m === 'PUT' && c) {
         const v = buildValues(t, await readBody(req), false);
@@ -291,7 +336,7 @@ const server = http.createServer(async (req, res) => {
     return serveStatic(req, res, url);
   } catch (e) {
     if (!(e instanceof Bad)) console.error(e);
-    send(res, e.code || 500, { error: e.message || 'Server error' });
+    send(res, Number.isInteger(e.code) && e.code >= 400 && e.code < 600 ? e.code : 500, { error: e.message || 'Server error' });
   }
 });
 
@@ -364,4 +409,18 @@ server.on('error', (e) => {
   }
   listen();
 })();
-process.on('SIGINT', () => process.exit(0));
+// Stops everything cleanly and closes the black window this app runs in.
+function shutdown() {
+  try { db.close(); } catch (e) { /* already closed */ }
+  if (process.platform === 'win32') {
+    try {
+      // close the console window too: stop our parent shell/console host (never a terminal app with other tabs)
+      require('child_process').spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command',
+        `Start-Sleep -Milliseconds 300; $p=(Get-CimInstance Win32_Process -Filter 'ProcessId=${process.pid}').ParentProcessId; $n=(Get-Process -Id $p -ErrorAction SilentlyContinue).ProcessName; if ($n -in 'cmd','conhost','powershell','pwsh','OpenConsole') { Stop-Process -Id $p -Force }`],
+        { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } catch (e) { /* the window then closes by itself or can be closed by hand */ }
+  }
+  process.exit(0);
+}
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

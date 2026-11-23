@@ -6,6 +6,8 @@ const numf = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigi
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 let META, LOOK;
 const state = {}; // per-screen: search, sort, filter
+const customOf = {}; // custom (extra) column names per table
+function customKeys(rows) { const s = new Set(); for (const r of rows) if (r.extra && typeof r.extra === 'object') Object.keys(r.extra).forEach((k) => s.add(k)); return [...s]; }
 
 async function api(url, opt) {
   const o = opt ? { method: opt.method, headers: { 'Content-Type': 'application/json' }, body: opt.body ? JSON.stringify(opt.body) : undefined } : {};
@@ -29,11 +31,34 @@ async function boot() {
   window.addEventListener('hashchange', route);
   route();
 }
+const NAV_DEFAULT_SHUT = ['Trade', 'Money', 'People'];
+function navState() { try { return JSON.parse(localStorage.getItem('oud_nav') || '{}'); } catch (e) { return {}; } }
 function renderNav(active) {
-  $('#nav').innerHTML = META.nav.map((g) => `<div class="grp">${esc(g.group)}</div>` +
-    g.items.map(([id, label]) => `<a href="#/${id}" class="${id === active ? 'on' : ''}">${esc(label)}</a>`).join('')).join('');
+  const saved = navState();
+  $('#nav').innerHTML = META.nav.map((g) => {
+    const has = g.items.some(([id]) => id === active);
+    const shut = has && saved[g.group] === undefined ? false : (saved[g.group] !== undefined ? saved[g.group] : NAV_DEFAULT_SHUT.includes(g.group));
+    return `<div class="grp${shut ? ' shut' : ''}" data-g="${esc(g.group)}">${esc(g.group)}<i>&#9660;</i></div><div class="items${shut ? ' shut' : ''}">` +
+      g.items.map(([id, label]) => `<a href="#/${id}" class="${id === active ? 'on' : ''}">${esc(label)}</a>`).join('') + '</div>';
+  }).join('');
+  $('#nav').onclick = (e) => {
+    const h = e.target.closest('.grp'); if (!h) return;
+    const shut = !h.classList.contains('shut');
+    h.classList.toggle('shut', shut); h.nextElementSibling.classList.toggle('shut', shut);
+    const st = navState(); st[h.dataset.g] = shut;
+    try { localStorage.setItem('oud_nav', JSON.stringify(st)); } catch (err) { /* private mode: lasts until page reload */ }
+  };
   $('#side').classList.remove('open');
 }
+// every open page notices when the app has been closed
+let pingFails = 0;
+setInterval(async () => {
+  let ok = false;
+  try { ok = (await fetch('/api/ping', { cache: 'no-store' })).ok; } catch (e) { /* offline */ }
+  const bar = $('#offline');
+  if (ok) { if (pingFails >= 2) location.reload(); pingFails = 0; return; }
+  if (++pingFails >= 2 && !bar) document.body.insertAdjacentHTML('afterbegin', '<div class="offline" id="offline">12Oud is closed or not reachable. Open it again on the host PC, this page will reconnect by itself.</div>');
+}, 4000);
 async function route() {
   const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
   const view = parts[0];
@@ -45,6 +70,7 @@ async function route() {
     else if (view === 'invoice') await viewInvoice(decodeURIComponent(parts.slice(1).join('/')));
     else if (view === 'backup') await viewBackup();
     else if (view === 'phone') await viewPhone();
+    else if (view === 'import') await viewImport();
     else if (META.tables[view]) await viewTable(view);
     else location.hash = '#/dashboard';
     window.scrollTo(0, 0);
@@ -146,6 +172,9 @@ async function viewTable(name) {
   const st = state[name] || (state[name] = { q: '', sort: null, dir: 1, filter: '' });
   const { rows } = await api('/api/t/' + name);
   const cols = t.list.map((k) => colDef(t, k));
+  const ckeys = customKeys(rows); customOf[name] = ckeys;
+  for (const r of rows) if (r.extra && typeof r.extra === 'object') for (const k of ckeys) r['x:' + k] = r.extra[k] == null ? '' : r.extra[k];
+  for (const k of ckeys) cols.push({ k: 'x:' + k, label: k, type: 'text' });
   const filterVals = t.filter ? [...new Set(rows.map((r) => r[t.filter]).filter(Boolean))].sort() : [];
   $('#main').innerHTML = `<h1>${esc(t.title)}</h1><p class="sub"><span id="cnt"></span></p>
     <div class="bar"><input id="q" type="search" placeholder="Search..." value="${esc(st.q)}">
@@ -217,6 +246,7 @@ function fieldHTML(t, c, v) {
   }
   return `<div class="${c.full ? 'full' : ''}"><label for="${id}">${esc(c.label)}${req}</label>${input}</div>`;
 }
+function xfield(k, v) { return `<div><label>${esc(k)}</label><input type="text" data-xkey="${esc(k)}" value="${esc(v)}" autocomplete="off"></div>`; }
 function dataLists() {
   return `<datalist id="dl_cur">${META.currencies.map((c) => `<option value="${c}">`).join('')}</datalist>` +
     Object.keys(fkLabel).map((k) => `<datalist id="dl_${k}">${LOOK[k].filter((x) => k !== 'products' || x.active).map((x) => `<option value="${esc(fkLabel[k](x))}">`).join('')}</datalist>`).join('');
@@ -235,8 +265,10 @@ async function openForm(name, row, copy, carry) {
   if (carry) Object.assign(vals, carry);
   if (t.numbering && !editing && !vals[t.numbering.field]) vals[t.numbering.field] = (await api('/api/next/' + name)).next;
   if (copy && t.numbering && !(t.multiLine && t.multiLine.includes(t.numbering.field))) vals[t.numbering.field] = (await api('/api/next/' + name)).next;
+  const xkeys = [...(customOf[name] || [])];
   const ov = document.createElement('div'); ov.className = 'overlay';
-  ov.innerHTML = `<div class="modal"><h3>${editing ? 'Edit' : 'New'} - ${esc(t.label)}</h3><form id="frm" autocomplete="off"><div class="fgrid">${t.cols.map((c) => fieldHTML(t, c, vals[c.k])).join('')}</div>
+  ov.innerHTML = `<div class="modal"><h3>${editing ? 'Edit' : 'New'} - ${esc(t.label)}</h3><form id="frm" autocomplete="off"><div class="fgrid">${t.cols.map((c) => fieldHTML(t, c, vals[c.k])).join('')}<span id="xfields" class="xfields">${xkeys.map((k) => xfield(k, (row && row.extra && row.extra[k]) || '')).join('')}</span></div>
+    ${t.readonly ? '' : '<div class="xadd"><button type="button" class="lnk" id="addx">+ Add your own field</button></div>'}
     <div class="summary" id="sum" hidden></div><div class="ferr" id="ferr"></div>
     <div class="foot"><button type="button" id="cancel">Cancel</button>${!editing && t.multiLine ? '<button type="button" id="again">Save &amp; add another line</button>' : ''}<button class="pri" type="submit">Save</button></div></form>${dataLists()}</div>`;
   document.body.appendChild(ov);
@@ -254,7 +286,7 @@ async function openForm(name, row, copy, carry) {
     if (!hit) throw new Error(`Please pick "${c.label}" from the list.`);
     return hit.id;
   };
-  const collect = () => { const o = {}; for (const c of t.cols) o[c.k] = c.type === 'fk' ? fkId(c) : get(c).value; return o; };
+  const collect = () => { const o = {}; for (const c of t.cols) o[c.k] = c.type === 'fk' ? fkId(c) : get(c).value; o.extra = {}; ov.querySelectorAll('[data-xkey]').forEach((i) => { o.extra[i.dataset.xkey] = i.value; }); return o; };
   const money2 = (n) => META.currency + ' ' + money(n);
   const refresh = () => {
     const s = $('#sum', ov); let h = '';
@@ -273,6 +305,13 @@ async function openForm(name, row, copy, carry) {
       $('#f_currency', ov).value = p.currency; refresh();
     });
   }
+  if ($('#addx', ov)) $('#addx', ov).onclick = () => {
+    const k = (prompt('Name of the new field (e.g. Warehouse, Colour, Notes):') || '').trim();
+    if (!k) return;
+    if (ov.querySelector(`[data-xkey="${CSS.escape(k)}"]`)) return toast('That field already exists');
+    $('#xfields', ov).insertAdjacentHTML('beforeend', xfield(k, ''));
+    $('#xfields', ov).lastElementChild.querySelector('input').focus();
+  };
   refresh();
   const save = async (again) => {
     const err = $('#ferr', ov); err.textContent = '';
@@ -343,7 +382,52 @@ async function viewPhone() {
   paint();
   asBtn.onclick = async () => { try { const r = await api('/api/autostart', { method: 'POST', body: { enable: !on } }); on = r.autostart; paint(); $('#asm').innerHTML = `<span class="okmsg">${on ? 'Done - it will start with Windows.' : 'Turned off.'}</span>`; } catch (e) { alert(e.message); } };
   $('#fw').onclick = async () => { $('#fwm').textContent = 'Waiting for your answer in the Windows box...'; try { await api('/api/firewall', { method: 'POST' }); $('#fwm').innerHTML = '<span class="okmsg">Done! Try your phone again.</span>'; } catch (e) { $('#fwm').textContent = ''; alert(e.message); } };
-  $('#qt').onclick = async () => { if (!confirm('Close 12Oud? Other devices will stop working until you open it again.')) return; try { await api('/api/quit', { method: 'POST' }); } catch (e) { /* closing */ } $('#main').innerHTML = '<div class="empty"><h2>12Oud is closed.</h2><p>Double-click the 12Oud icon on your Desktop to open it again.</p></div>'; };
+  $('#qt').onclick = async () => { if (!confirm('Close 12Oud? It will stop on every device until you open it again.')) return; try { await api('/api/quit', { method: 'POST' }); } catch (e) { /* closing */ } $('#main').innerHTML = '<div class="empty"><h2>12Oud is closed.</h2><p>Double-click the 12Oud icon on your Desktop to open it again.</p></div>'; pingFails = -999; };
 }
 
 boot();
+
+
+// ---------- import from Excel ----------
+async function viewImport() {
+  $('#main').innerHTML = `<h1>Import from Excel</h1>
+    <p class="sub">Add or update your data from your Excel workbook. Nothing changes until you press "Import now", and a backup is made first.</p>
+    <div class="card"><div class="step"><b>1.</b> Choose your Excel file (.xlsx)</div>
+      <input type="file" id="xf" accept=".xlsx"><div class="step"><b>2.</b> What should happen?</div>
+      <label class="radio"><input type="radio" name="imode" value="add" checked><span class="t"><b>Add new records only</b><span class="note">Safe - run it as often as you like, nothing gets duplicated.</span></span></label>
+      <label class="radio"><input type="radio" name="imode" value="replace"><span class="t"><b>Replace everything with this file</b><span class="note">Sheets found in the file replace what is in the app. A backup is made first.</span></span></label>
+      <div class="step"><b>3.</b> <button class="pri" id="chk" disabled>Check file</button></div></div>
+    <div id="res"></div>`;
+  let file = null;
+  const mode = () => document.querySelector('input[name=imode]:checked').value;
+  $('#xf').onchange = (e) => { file = e.target.files[0] || null; $('#chk').disabled = !file; $('#res').innerHTML = ''; };
+  const send = async (apply) => {
+    const r = await fetch(`/api/import?apply=${apply ? 1 : 0}&mode=${mode()}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: await file.arrayBuffer() });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Import failed');
+    return j;
+  };
+  const show = (d, applied) => {
+    const rows = d.sheets.filter((s) => s.found);
+    const custom = Object.entries(d.custom || {}).filter(([, v]) => v.length);
+    $('#res').innerHTML = `<div class="card"><h3>${applied ? 'Done - data imported' : 'This is what will happen'}</h3>
+      ${rows.length ? `<div class="tblwrap"><table><thead><tr><th>Sheet</th><th>Goes to</th><th class="r">Rows found</th><th class="r">New</th><th class="r">Updated</th><th class="r">Already there</th><th class="r">Problems</th></tr></thead><tbody>` +
+        rows.map((s) => `<tr><td>${esc(s.sheet)}</td><td>${esc(s.label)}</td><td class="r">${s.found}</td><td class="r">${s.added}</td><td class="r">${s.updated}</td><td class="r">${s.existing}</td><td class="r">${s.bad ? `<b class="neg">${s.bad}</b>` : 0}</td></tr>`).join('') + '</tbody></table></div>' : '<p>No known sheets were found in this file.</p>'}
+      ${custom.length ? `<p class="note">Extra columns kept as your own fields: ${custom.map(([t, v]) => esc(META.tables[t] ? META.tables[t].label : t) + ' &rarr; ' + v.map(esc).join(', ')).join(' &nbsp;|&nbsp; ')}</p>` : ''}
+      ${(d.createdSuppliers || d.createdCustomers) ? `<p class="note">${d.createdSuppliers ? d.createdSuppliers + ' new supplier(s) created from names. ' : ''}${d.createdCustomers ? d.createdCustomers + ' new customer(s) created from names.' : ''}</p>` : ''}
+      ${(d.unknown || []).length ? `<p class="note">Skipped (not something this app knows yet): ${d.unknown.map(esc).join(', ')}</p>` : ''}
+      ${(d.ignored || []).length ? `<p class="note">Ignored (calculated sheets): ${d.ignored.map(esc).join(', ')}</p>` : ''}
+      ${(d.warnings || []).length ? `<div class="warnbox"><b>Please look at:</b><ul>${d.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+      ${applied ? '<p class="okmsg">All done. Your data is now in the app.</p>' : (rows.length ? '<button class="pri" id="go">Import now</button>' : '')}</div>`;
+    if (!applied && $('#go')) $('#go').onclick = async () => {
+      if (mode() === 'replace' && !confirm('Replace the data in the app with what is in this file?\nA backup is made first.')) return;
+      $('#go').disabled = true; $('#go').textContent = 'Importing...';
+      try { show(await send(true), true); } catch (e) { $('#res').innerHTML = `<div class="card ferr">${esc(e.message)}</div>`; }
+    };
+  };
+  $('#chk').onclick = async () => {
+    $('#chk').disabled = true; $('#res').innerHTML = '<p class="note">Reading your file...</p>';
+    try { show(await send(false), false); } catch (e) { $('#res').innerHTML = `<div class="card ferr">${esc(e.message)}</div>`; }
+    $('#chk').disabled = false;
+  };
+}

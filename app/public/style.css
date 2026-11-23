@@ -107,3 +107,20 @@ code,.mono{font-family:ui-monospace,Consolas,monospace;background:#f1ede2;paddin
 .step .n{flex:none;width:26px;height:26px;border-radius:50%;background:var(--gold);color:#fff;font-weight:700;display:grid;place-items:center}
 .step p{margin:2px 0 8px;color:var(--ink2)}
 .okmsg{color:var(--good);font-weight:600}
+.card{padding:16px 18px;margin-bottom:16px}
+.card h3{margin:0 0 10px}
+.radio{display:flex;align-items:baseline;gap:8px;margin:8px 0;cursor:pointer}
+.radio input{width:auto;margin:0;flex:none;position:relative;top:2px}
+.radio .note{display:block;margin:0}
+.radio span.t{flex:1}
+.neg{color:var(--bad)}
+.warnbox ul{margin:6px 0 0 18px;padding:0}
+.xfields{display:contents}
+.xadd{margin-top:8px}
+#nav .grp{display:flex;justify-content:space-between;align-items:center;cursor:pointer;user-select:none}
+#nav .grp:hover{color:#b9b2a1}
+#nav .grp i{font-style:normal;font-size:9px;transition:transform .15s}
+#nav .grp.shut i{transform:rotate(-90deg)}
+#nav .items.shut{display:none}
+.offline{position:fixed;left:0;right:0;top:0;z-index:99;background:#7a1f1f;color:#fff;text-align:center;padding:10px 14px;font-weight:600}
+input[type=file]{width:auto;border:0;padding:4px 0;background:none}

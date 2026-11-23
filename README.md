@@ -41,6 +41,9 @@ See [Troubleshooting](#troubleshooting) near the end.
 
 * Everything lives in one file: `data/12oud.db`. It is **not** in git (see `.gitignore`).
 * To start with your existing data, put that file in the `data` folder **before** the first start. No file = the app starts empty.
+* **Changed or grew your Excel file?** Open **Import from Excel**, choose the `.xlsx`, press **Check file** (nothing changes yet), then **Import now**. More rows, more years, new products, customers and suppliers all work. Run it as often as you like: "Add new records only" never duplicates. A backup is made first.
+* **Extra columns** in your sheets become your own fields, shown as extra columns and in the edit form. You can also add one yourself with **+ Add your own field**.
+* Sheets the app does not know (a brand-new kind of table) are listed as "skipped"; a developer must add them to `app/schema.js`.
 * A backup is made every day into `backups/` (last 30 kept). **Backup & Help** page: back up now / download a backup.
 * To move to another PC: copy `data/12oud.db` there.
 * To restore: close the app, copy a backup over `data/12oud.db` (rename it to `12oud.db`), start the app.
@@ -69,7 +72,7 @@ Defaults are in `config.json`. To change something privately create **`config.lo
 | `app/` | the program (server + web pages) |
 | `data/`, `backups/` | your database and daily backups (not in git) |
 | `runtime/` | the engine downloaded by setup, if the PC had none (not in git) |
-| `tools/` | setup script, Git installer, Excel import, advanced auto-start |
+| `tools/` | setup script, Git installer, first-time seed import, advanced auto-start |
 
 ## How the numbers work
 
@@ -111,11 +114,11 @@ To use other numbers, set `port` / `fallbackPort` in `config.local.json`.
 **Stop the app**
 Close the black window, or **Phone & Setup > Close 12Oud**, or run `Stop 12Oud.bat`.
 
-**Rebuild from the original Excel data (erases current data)**
+**Rebuild from the original seed data (erases current data)** - for normal Excel updates use the **Import from Excel** page instead.
 `runtime\node\node.exe tools\import.js` (needs `tools/seed.json`).
 
 ## For developers
 
 Zero dependencies: Node 22.13+ built-in `node:sqlite`, plain HTML/JS front end (`qrcode-generator` is vendored, MIT).
 `npm start` or `node --no-warnings app/server.js --open`. One definition in `app/schema.js` drives the database,
-the API and every screen. `app/mdns.js` is a small mDNS responder for `12oud.local`.
+the API and every screen. New columns added there are added to existing databases automatically on start. `app/xlsx.js` reads Excel files and `app/importer.js` maps sheets and columns to tables. `app/mdns.js` is a small mDNS responder for `12oud.local`.
