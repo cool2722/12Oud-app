@@ -14,7 +14,7 @@ No installing, no accounts, no technical knowledge needed.
 Open **Command Prompt** where you want the folder and run this one line:
 
 ```
-git clone <repo-url> 12Oud-app && "12Oud-app\START HERE.bat"
+git clone https://github.com/cool2722/12Oud-app.git && "12Oud-app\START HERE.bat"
 ```
 
 (Or clone as usual and double-click **`START HERE.bat`**.)
@@ -39,28 +39,10 @@ See [Troubleshooting](#troubleshooting) near the end.
 
 ## Your data
 
-* Everything lives in one file: `data/12oud.db`. It is **not** in git (see `.gitignore`).
-* To start with your existing data, put that file in the `data` folder **before** the first start. No file = the app starts empty.
-* **Changed or grew your Excel file?** Open **Import from Excel**, choose the `.xlsx`, press **Check file** (nothing changes yet), then **Import now**. More rows, more years, new products, customers and suppliers all work. Run it as often as you like: "Add new records only" never duplicates. A backup is made first.
-* **Extra columns** in your sheets become your own fields, shown as extra columns and in the edit form. You can also add one yourself with **+ Add your own field**.
-* Sheets the app does not know (a brand-new kind of table) are listed as "skipped"; a developer must add them to `app/schema.js`.
+* Everything lives in one file: `data/12oud.db`. It is **not** in git so unauthorized people can't see it.
 * A backup is made every two weeks and before every Excel import, into `backups/` (the last 5 automatic ones are kept; the file name shows the exact date and time). **Backup & Help** page: back up now / download a backup. A backup is a full copy of everything, used to go back to an earlier state or to move to another PC.
 * To move to another PC: copy `data/12oud.db` there.
 * To restore: close the app, copy a backup over `data/12oud.db` (rename it to `12oud.db`), start the app.
-
-## Settings
-
-Defaults are in `config.json`. To change something privately create **`config.local.json`** (ignored by git), e.g.:
-
-```json
-{ "company": "12Oud Qatar", "currency": "QAR", "hostname": "12oud" }
-```
-
-| setting | meaning | default |
-|---|---|---|
-| `port` / `fallbackPort` | web port (80 = no `:8080` needed in the address) | 80 / 8080 |
-| `hostname` | the friendly name: `<hostname>.local` | `12oud` |
-| `currency` | currency that reports add up (each record also stores its own currency) | `QAR` |
 
 ## Folders
 
@@ -73,14 +55,6 @@ Defaults are in `config.json`. To change something privately create **`config.lo
 | `runtime/` | the engine downloaded by setup, if the PC had none (not in git) |
 | `tools/` | setup script, Git installer, first-time seed import, advanced auto-start |
 
-## How the numbers work
-
-* Stock = opening stock + purchases - sales (cancelled/returned sales are not counted).
-* Each sale stores its own unit cost, so later cost changes never rewrite old profits.
-* Money is stored as an amount plus a currency column.
-* Customer outstanding = opening balance + credit sales - receipts.
-  Supplier outstanding = opening balance + credit/unpaid purchases - payments.
-* Initial (start-up) expenses are kept separate from the monthly P&L.
 
 ## Troubleshooting
 
