@@ -44,7 +44,7 @@ See [Troubleshooting](#troubleshooting) near the end.
 * **Changed or grew your Excel file?** Open **Import from Excel**, choose the `.xlsx`, press **Check file** (nothing changes yet), then **Import now**. More rows, more years, new products, customers and suppliers all work. Run it as often as you like: "Add new records only" never duplicates. A backup is made first.
 * **Extra columns** in your sheets become your own fields, shown as extra columns and in the edit form. You can also add one yourself with **+ Add your own field**.
 * Sheets the app does not know (a brand-new kind of table) are listed as "skipped"; a developer must add them to `app/schema.js`.
-* A backup is made every day into `backups/` (last 30 kept). **Backup & Help** page: back up now / download a backup.
+* A backup is made every two weeks and before every Excel import, into `backups/` (the last 5 automatic ones are kept; the file name shows the exact date and time). **Backup & Help** page: back up now / download a backup. A backup is a full copy of everything, used to go back to an earlier state or to move to another PC.
 * To move to another PC: copy `data/12oud.db` there.
 * To restore: close the app, copy a backup over `data/12oud.db` (rename it to `12oud.db`), start the app.
 
@@ -53,7 +53,7 @@ See [Troubleshooting](#troubleshooting) near the end.
 Defaults are in `config.json`. To change something privately create **`config.local.json`** (ignored by git), e.g.:
 
 ```json
-{ "company": "12Oud Qatar", "currency": "QAR", "hostname": "12oud", "password": "" }
+{ "company": "12Oud Qatar", "currency": "QAR", "hostname": "12oud" }
 ```
 
 | setting | meaning | default |
@@ -61,7 +61,6 @@ Defaults are in `config.json`. To change something privately create **`config.lo
 | `port` / `fallbackPort` | web port (80 = no `:8080` needed in the address) | 80 / 8080 |
 | `hostname` | the friendly name: `<hostname>.local` | `12oud` |
 | `currency` | currency that reports add up (each record also stores its own currency) | `QAR` |
-| `password` | optional password for every device (security work is planned) | empty |
 
 ## Folders
 
@@ -70,7 +69,7 @@ Defaults are in `config.json`. To change something privately create **`config.lo
 | `START HERE.bat` | one-click setup + launch |
 | `Stop 12Oud.bat` | stop the app (or use **Phone & Setup > Close 12Oud**) |
 | `app/` | the program (server + web pages) |
-| `data/`, `backups/` | your database and daily backups (not in git) |
+| `data/`, `backups/` | your database and backups (not in git) |
 | `runtime/` | the engine downloaded by setup, if the PC had none (not in git) |
 | `tools/` | setup script, Git installer, first-time seed import, advanced auto-start |
 

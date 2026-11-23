@@ -25,7 +25,7 @@ function answer(fqdn, ip, id, question) {
   const head = Buffer.alloc(12);
   head.writeUInt16BE(id, 0); head.writeUInt16BE(0x8400, 2);
   head.writeUInt16BE(question ? 1 : 0, 4); head.writeUInt16BE(1, 6);
-  const rr = Buffer.alloc(10); rr.writeUInt16BE(1, 0); rr.writeUInt16BE(0x8001, 2); rr.writeUInt32BE(120, 4); rr.writeUInt16BE(4, 8);
+  const rr = Buffer.alloc(10); rr.writeUInt16BE(1, 0); rr.writeUInt16BE(0x8001, 2); rr.writeUInt32BE(4500, 4); rr.writeUInt16BE(4, 8);
   const addr = Buffer.from(ip.split('.').map(Number));
   return Buffer.concat([head, question || Buffer.alloc(0), encodeName(fqdn), rr, addr]);
 }
@@ -69,7 +69,7 @@ function start(hostname, getIfaces, log) {
   sock.bind(PORT, () => {
     try { sock.setMulticastTTL(255); sock.setMulticastLoopback(true); } catch (e) { /* ignore */ }
     join(); announce(); setTimeout(announce, 1000);
-    const t = setInterval(() => { join(); announce(); }, 60000); t.unref();
+    const t = setInterval(() => { join(); announce(); }, 30 * 60000); t.unref();
   });
   return { fqdn, close: () => { try { sock.close(); } catch (e) { /* ignore */ } } };
 }

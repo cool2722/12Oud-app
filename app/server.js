@@ -17,7 +17,7 @@ const PUBLIC = path.join(__dirname, 'public');
 const DB_FILE = process.env.OUD_DB || path.join(DATA, '12oud.db');
 
 function readJSON(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (e) { return {}; } }
-const cfg = Object.assign({ port: 80, fallbackPort: 8080, host: '0.0.0.0', hostname: '12oud', password: '', company: '12Oud Qatar', currency: 'QAR' },
+const cfg = Object.assign({ port: 80, fallbackPort: 8080, host: '0.0.0.0', hostname: '12oud', company: '12Oud Qatar', currency: 'QAR' },
   readJSON(path.join(ROOT, 'config.json')), readJSON(path.join(ROOT, 'config.local.json'))); // config.local.json = your private overrides (not in git)
 if (process.env.OUD_PORT) { cfg.port = Number(process.env.OUD_PORT); cfg.fallbackPort = 0; }
 let activePort = cfg.port;
@@ -187,22 +187,31 @@ function invoice(no) {
 }
 
 // ---------- backups ----------
-function backup(tag) {
-  const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
-  let file = path.join(BACKUPS, `12oud-${tag || 'manual'}-${stamp}.db`), n = 2;
-  while (fs.existsSync(file)) file = path.join(BACKUPS, `12oud-${tag || 'manual'}-${stamp}-${n++}.db`);
+function backup(tag, note) {
+  const d = new Date(), z = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}_${z(d.getHours())}-${z(d.getMinutes())}-${z(d.getSeconds())}`; // local date and time
+  const base = `12oud-${tag || 'manual'}-${stamp}`, tail = note ? '--' + note : '';  // note = name of the Excel file this backup was made for
+  let file = path.join(BACKUPS, `${base}${tail}.db`), n = 2;
+  while (fs.existsSync(file)) file = path.join(BACKUPS, `${base}-${n++}${tail}.db`);
   db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   return file;
 }
-function dailyBackup() {
+// One automatic backup every two weeks, no more. No repeating timer: the app checks once at start,
+// then sleeps until the next backup is due (a single wake-up per two weeks).
+const PERIOD = 14 * 24 * 3600 * 1000, KEEP_AUTO = 5, KEEP_IMPORT = 10;
+function prune(prefix, keep) {
+  const fl = fs.readdirSync(BACKUPS).filter((f) => f.startsWith(prefix)).sort();
+  for (const f of fl.slice(0, Math.max(0, fl.length - keep))) fs.unlinkSync(path.join(BACKUPS, f));
+}
+function fortnightlyBackup() {
+  let wait = PERIOD;
   try {
-    const d = today();
-    if (!fs.readdirSync(BACKUPS).some((f) => f.startsWith(`12oud-auto-${d}`))) {
-      backup('auto');
-      const autos = fs.readdirSync(BACKUPS).filter((f) => f.startsWith('12oud-auto-')).sort();
-      for (const f of autos.slice(0, Math.max(0, autos.length - 30))) fs.unlinkSync(path.join(BACKUPS, f));
-    }
+    const autos = fs.readdirSync(BACKUPS).filter((f) => f.startsWith('12oud-auto-'));
+    const last = autos.reduce((m, f) => Math.max(m, fs.statSync(path.join(BACKUPS, f)).mtimeMs), 0);
+    const due = last + PERIOD - Date.now();
+    if (due <= 0) { backup('auto'); prune('12oud-auto-', KEEP_AUTO); } else wait = due;
   } catch (e) { console.error('Backup failed:', e.message); }
+  const t = setTimeout(fortnightlyBackup, Math.min(wait, 2 ** 31 - 1)); t.unref();
 }
 
 // ---------- HTTP ----------
@@ -219,14 +228,6 @@ function readBody(req) {
     let s = ''; req.on('data', (d) => { s += d; if (s.length > 2e6) req.destroy(); });
     req.on('end', () => { try { resolve(s ? JSON.parse(s) : {}); } catch (e) { reject(new Bad('Invalid JSON')); } });
   });
-}
-function authorized(req) {
-  if (!cfg.password) return true;
-  const h = req.headers.authorization || '';
-  if (!h.startsWith('Basic ')) return false;
-  const pass = Buffer.from(h.slice(6), 'base64').toString().split(':').slice(1).join(':');
-  const a = Buffer.from(pass), b = Buffer.from(String(cfg.password));
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 function csv(t, rows) {
   const keys = t.list;
@@ -251,8 +252,11 @@ async function api(req, res, url) {
   if (a === 'import' && m === 'POST') {
     const buf = await readRaw(req, 30e6);
     const apply = url.searchParams.get('apply') === '1', mode = url.searchParams.get('mode') === 'replace' ? 'replace' : 'add';
-    if (apply) backup('before-import');
-    try { return send(res, 200, importer.run(buf, { apply, mode })); } catch (e) { throw new Bad(e.message); }
+    const safe = url.searchParams.get('backup') !== '0';  // "Safe import" backs up first, "Quick import" does not
+    const note = (url.searchParams.get('name') || '').replace(/\.xlsx$/i, '').replace(/[^\w.\- ]+/g, '_').replace(/ +/g, '_').slice(0, 60);
+    let backupFile = null;
+    if (apply && safe) { backupFile = path.basename(backup('before-import', note)); prune('12oud-before-import-', KEEP_IMPORT); }
+    try { return send(res, 200, Object.assign(importer.run(buf, { apply, mode }), { backupFile, backedUp: !!backupFile })); } catch (e) { throw new Bad(e.message); }
   }
   if (a === 'phone') {
     const ips = lanInfo(), host = cfg.hostname + '.local';
@@ -291,10 +295,24 @@ async function api(req, res, url) {
       const buf = fs.readFileSync(f); fs.unlinkSync(f);
       return send(res, 200, buf, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="12oud-backup-${today()}.db"` });
     }
+    const listAll = () => fs.readdirSync(BACKUPS).filter((f) => /^12oud-.*\.db$/.test(f)).map((f) => ({ f, t: fs.statSync(path.join(BACKUPS, f)).mtimeMs })).sort((x, y) => y.t - x.t || (x.f < y.f ? 1 : -1));
+    if (b === 'prune' && m === 'POST') { // "spring clean": keep only the newest few
+      const old = listAll().slice(Math.max(1, Math.min(50, Number(url.searchParams.get('keep')) || 3)));
+      for (const o of old) fs.unlinkSync(path.join(BACKUPS, o.f));
+      return send(res, 200, { ok: true, deleted: old.length });
+    }
+    if (b && m === 'DELETE') {
+      const name = decodeURIComponent(b);
+      if (!/^12oud-[\w.\- ]+\.db$/.test(name) || !fs.existsSync(path.join(BACKUPS, name))) throw new Bad('Backup not found', 404);
+      fs.unlinkSync(path.join(BACKUPS, name)); return send(res, 200, { ok: true });
+    }
     if (m === 'POST') { const f = backup('manual'); return send(res, 200, { ok: true, file: path.basename(f) }); }
-    const files = fs.readdirSync(BACKUPS).filter((f) => f.endsWith('.db') && !f.startsWith('_')).sort().reverse()
-      .map((f) => ({ name: f, size: fs.statSync(path.join(BACKUPS, f)).size }));
-    return send(res, 200, { files, lan: lanAddresses(), port: activePort, protected: !!cfg.password });
+    const files = listAll().map((o) => o.f)
+      .map((f) => {
+        const mt = /^12oud-(auto|manual|before-import)-(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)(?:-\d+)?(?:--(.+))?\.db$/.exec(f);
+        return { name: f, size: fs.statSync(path.join(BACKUPS, f)).size, kind: mt ? mt[1] : 'other', when: mt ? `${mt[2]}-${mt[3]}-${mt[4]} ${mt[5]}:${mt[6]}` : '', excel: mt && mt[8] ? mt[8].replace(/_/g, ' ') : '' };
+      });
+    return send(res, 200, { files, lan: lanAddresses(), port: activePort });
   }
   if (a === 'next') return send(res, 200, { next: nextNumber(tbl(b)) });
   if (a === 't') {
@@ -323,15 +341,21 @@ function serveStatic(req, res, url) {
   let p = decodeURIComponent(url.pathname); if (p === '/') p = '/index.html';
   const f = path.normalize(path.join(PUBLIC, p));
   if (!f.startsWith(PUBLIC) || !fs.existsSync(f) || fs.statSync(f).isDirectory()) return send(res, 404, 'Not found');
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+  const st = fs.statSync(f), tag = `"${st.size}-${Math.floor(st.mtimeMs)}"`;
+  if (req.headers['if-none-match'] === tag) { res.writeHead(304, { ETag: tag }); return res.end(); }
+  res.writeHead(200, { 'Content-Type': MIME[path.extname(f)] || 'application/octet-stream', 'Cache-Control': 'no-cache', ETag: tag });
   fs.createReadStream(f).pipe(res);
 }
 
+const watchers = new Set();
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     if (url.pathname === '/api/ping') return send(res, 200, { ok: true });
-    if (!authorized(req)) return send(res, 401, 'Password required', { 'WWW-Authenticate': 'Basic realm="12Oud"' });
+    if (url.pathname === '/api/events') { // one idle connection per open page; closing it = "the app has stopped"
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
+      res.write('retry: 4000\n\n'); watchers.add(res); req.on('close', () => watchers.delete(res)); return;
+    }
     if (url.pathname.startsWith('/api/')) return await api(req, res, url);
     return serveStatic(req, res, url);
   } catch (e) {
@@ -383,14 +407,13 @@ const ping = (port) => new Promise((resolve) => {
 function listen() { activePort = candidates[attempt]; server.listen(activePort, cfg.host); }
 
 server.on('listening', () => {
-  dailyBackup(); setInterval(dailyBackup, 3600 * 1000);
+  fortnightlyBackup();
   mdns.start(cfg.hostname, lanInfo, (m) => console.log('  ' + m));
   const ips = lanInfo();
   console.log(`\n  ${cfg.company} Management System is running.\n`);
   console.log(`  On this PC:       ${urlFor('localhost')}`);
   console.log(`  On your phone:    ${urlFor(cfg.hostname + '.local')}   (same Wi-Fi - or open the "Phone & Setup" page for a QR code)`);
   if (ips[0]) console.log(`  Or by number:     ${urlFor(ips[0].address)}`);
-  console.log(`  Password:         ${cfg.password ? 'ON' : 'off'}`);
   console.log('\n  Keep this window open (you can minimise it). Close it to stop the app.\n');
   openBrowser(urlFor('localhost'));
 });
@@ -411,6 +434,7 @@ server.on('error', (e) => {
 })();
 // Stops everything cleanly and closes the black window this app runs in.
 function shutdown() {
+  for (const w of watchers) { try { w.write('event: bye\ndata: closed\n\n'); w.end(); } catch (e) { /* gone */ } }
   try { db.close(); } catch (e) { /* already closed */ }
   if (process.platform === 'win32') {
     try {

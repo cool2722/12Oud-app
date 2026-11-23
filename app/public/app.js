@@ -50,15 +50,25 @@ function renderNav(active) {
   };
   $('#side').classList.remove('open');
 }
-// every open page notices when the app has been closed
-let pingFails = 0;
-setInterval(async () => {
-  let ok = false;
-  try { ok = (await fetch('/api/ping', { cache: 'no-store' })).ok; } catch (e) { /* offline */ }
-  const bar = $('#offline');
-  if (ok) { if (pingFails >= 2) location.reload(); pingFails = 0; return; }
-  if (++pingFails >= 2 && !bar) document.body.insertAdjacentHTML('afterbegin', '<div class="offline" id="offline">12Oud is closed or not reachable. Open it again on the host PC, this page will reconnect by itself.</div>');
-}, 4000);
+// Every open page keeps ONE idle connection to the app (no polling). When the app stops, the connection ends
+// and the page says so at once. The connection is paused while the tab is hidden and resumed when you return.
+let live = null, closedMsg = false, wasDown = false;
+function banner(text, cls) {
+  let bar = $('#offline');
+  if (!bar) { document.body.insertAdjacentHTML('afterbegin', '<div class="offline" id="offline"></div>'); bar = $('#offline'); }
+  bar.className = 'offline ' + (cls || ''); bar.textContent = text;
+}
+function watchApp() {
+  if (live || document.hidden || closedMsg) return;
+  live = new EventSource('/api/events');
+  live.onopen = () => { if (wasDown) location.reload(); };
+  live.addEventListener('bye', () => { wasDown = true; banner('12Oud has been closed on the PC. Open it again there - this page reconnects by itself.'); });
+  live.onerror = () => { if (!wasDown) { wasDown = true; banner('Lost connection to 12Oud - trying to reconnect...', 'lost'); } };
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (live) { live.close(); live = null; } } else watchApp();
+});
+watchApp();
 async function route() {
   const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
   const view = parts[0];
@@ -343,15 +353,30 @@ async function viewInvoice(no) {
 }
 
 // ---------- backup & help ----------
+function backupLabel(f) {
+  if (f.kind === 'before-import') return `Safe import backup, ${f.when} - taken before importing ${f.excel ? '"' + f.excel + '.xlsx"' : 'an Excel file'}`;
+  if (f.kind === 'auto') return `Automatic backup, ${f.when}`;
+  if (f.kind === 'manual') return `Backup made by you, ${f.when}`;
+  return f.name;
+}
+function fsize(n) { return n >= 1073741824 ? (n / 1073741824).toFixed(2) + ' GB' : n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
 async function viewBackup() {
   const b = await api('/api/backup');
-  $('#main').innerHTML = `<h1>Backup &amp; Help</h1><p class="sub">Keep your data safe and reach the app from other devices.</p>
-  <div class="two"><div class="card pad"><h2>Backups</h2><p class="note" style="margin-top:0">A backup is made automatically every day (last 30 kept in the <b>backups</b> folder). Download one regularly and keep it somewhere else too (USB drive, cloud drive).</p>
-  <div class="bar"><button class="pri" id="bk">Back up now</button><a href="/api/backup/download"><button type="button">Download a backup file</button></a></div>
-  <ul class="list">${b.files.slice(0, 10).map((f) => `<li><span class="mono">${esc(f.name)}</span><span>${(f.size / 1024).toFixed(0)} KB</span></li>`).join('') || '<li>No backups yet</li>'}</ul></div>
-  <div class="card pad help"><h2 style="margin-top:0">Use it on your phone</h2>
-  <p>Open the <a href="#/phone"><b>Phone &amp; Setup</b></a> page: scan the QR code with your phone camera. Nothing to type.</p>
-  <p>Password: <b>${b.protected ? 'ON' : 'OFF'}</b></p></div></div>`;
+  $('#main').innerHTML = `<h1>Backup &amp; Help</h1><p class="sub">Keep your data safe.</p>
+  <div class="card pad"><h2>Backups</h2><p class="note" style="margin-top:0">Saved automatically every two weeks and before each Safe import. Each backup is a full copy of your data.</p>
+  <div class="bar"><button class="pri" id="bk">Back up now</button><a href="/api/backup/download"><button type="button">Download a backup file</button></a>${b.files.length > 3 ? '<button type="button" class="dng" id="clean" title="Deletes every backup except the 3 newest, to free up space">Spring clean (keep newest 3)</button>' : ''}</div>
+  <ul class="list">${b.files.map((f) => `<li><span>${esc(backupLabel(f))}<br><small class="mono">${esc(f.name)}</small></span><span class="nw">${fsize(f.size)} <button class="lnk dng" data-del="${esc(f.name)}" title="Delete this backup file">Delete</button></span></li>`).join('') || '<li>No backups yet</li>'}</ul>
+  ${b.files.length ? `<div class="note">${b.files.length} backup file(s), ${fsize(b.files.reduce((s, f) => s + f.size, 0))} in total</div>` : ''}</div>
+  <p class="usb"><b>Please store the backups on a USB.</b><br><small>If backup file sizes reach more than 10 GB, consider deleting the backups if needed.</small></p>`;
+  $('.list').onclick = async (e) => {
+    const n = e.target.dataset && e.target.dataset.del; if (!n) return;
+    if (!confirm('Delete this backup permanently?\n\n' + n)) return;
+    try { await api('/api/backup/' + encodeURIComponent(n), { method: 'DELETE' }); toast('Backup deleted'); viewBackup(); } catch (err) { alert(err.message); }
+  };
+  if ($('#clean')) $('#clean').onclick = async () => {
+    if (!confirm('Delete all backups except the 3 newest?\nThis cannot be undone.')) return;
+    try { const r = await api('/api/backup/prune?keep=3', { method: 'POST' }); toast(r.deleted + ' old backup(s) deleted'); viewBackup(); } catch (err) { alert(err.message); }
+  };
   $('#bk').onclick = async () => { try { const r = await api('/api/backup', { method: 'POST' }); toast('Backup saved: ' + r.file); viewBackup(); } catch (e) { alert(e.message); } };
 }
 
@@ -382,7 +407,7 @@ async function viewPhone() {
   paint();
   asBtn.onclick = async () => { try { const r = await api('/api/autostart', { method: 'POST', body: { enable: !on } }); on = r.autostart; paint(); $('#asm').innerHTML = `<span class="okmsg">${on ? 'Done - it will start with Windows.' : 'Turned off.'}</span>`; } catch (e) { alert(e.message); } };
   $('#fw').onclick = async () => { $('#fwm').textContent = 'Waiting for your answer in the Windows box...'; try { await api('/api/firewall', { method: 'POST' }); $('#fwm').innerHTML = '<span class="okmsg">Done! Try your phone again.</span>'; } catch (e) { $('#fwm').textContent = ''; alert(e.message); } };
-  $('#qt').onclick = async () => { if (!confirm('Close 12Oud? It will stop on every device until you open it again.')) return; try { await api('/api/quit', { method: 'POST' }); } catch (e) { /* closing */ } $('#main').innerHTML = '<div class="empty"><h2>12Oud is closed.</h2><p>Double-click the 12Oud icon on your Desktop to open it again.</p></div>'; pingFails = -999; };
+  $('#qt').onclick = async () => { if (!confirm('Close 12Oud? It will stop on every device until you open it again.')) return; closedMsg = true; if (live) { live.close(); live = null; } try { await api('/api/quit', { method: 'POST' }); } catch (e) { /* closing */ } $('#main').innerHTML = '<div class="empty"><h2>12Oud is closed.</h2><p>Double-click the 12Oud icon on your Desktop to open it again.</p></div>'; closedMsg = true; if (live) { live.close(); live = null; } };
 }
 
 boot();
@@ -391,18 +416,18 @@ boot();
 // ---------- import from Excel ----------
 async function viewImport() {
   $('#main').innerHTML = `<h1>Import from Excel</h1>
-    <p class="sub">Add or update your data from your Excel workbook. Nothing changes until you press "Import now", and a backup is made first.</p>
+    <p class="sub">Add or update your data from your Excel workbook. Nothing changes until you press one of the import buttons below.</p>
     <div class="card"><div class="step"><b>1.</b> Choose your Excel file (.xlsx)</div>
       <input type="file" id="xf" accept=".xlsx"><div class="step"><b>2.</b> What should happen?</div>
       <label class="radio"><input type="radio" name="imode" value="add" checked><span class="t"><b>Add new records only</b><span class="note">Safe - run it as often as you like, nothing gets duplicated.</span></span></label>
-      <label class="radio"><input type="radio" name="imode" value="replace"><span class="t"><b>Replace everything with this file</b><span class="note">Sheets found in the file replace what is in the app. A backup is made first.</span></span></label>
+      <label class="radio"><input type="radio" name="imode" value="replace"><span class="t"><b>Replace everything with this file</b><span class="note">Sheets found in the file replace what is in the app. Use Safe import for this.</span></span></label>
       <div class="step"><b>3.</b> <button class="pri" id="chk" disabled>Check file</button></div></div>
     <div id="res"></div>`;
   let file = null;
   const mode = () => document.querySelector('input[name=imode]:checked').value;
   $('#xf').onchange = (e) => { file = e.target.files[0] || null; $('#chk').disabled = !file; $('#res').innerHTML = ''; };
-  const send = async (apply) => {
-    const r = await fetch(`/api/import?apply=${apply ? 1 : 0}&mode=${mode()}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: await file.arrayBuffer() });
+  const send = async (apply, safe) => {
+    const r = await fetch(`/api/import?apply=${apply ? 1 : 0}&mode=${mode()}&backup=${safe === false ? 0 : 1}&name=${encodeURIComponent(file.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: await file.arrayBuffer() });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || 'Import failed');
     return j;
@@ -418,12 +443,15 @@ async function viewImport() {
       ${(d.unknown || []).length ? `<p class="note">Skipped (not something this app knows yet): ${d.unknown.map(esc).join(', ')}</p>` : ''}
       ${(d.ignored || []).length ? `<p class="note">Ignored (calculated sheets): ${d.ignored.map(esc).join(', ')}</p>` : ''}
       ${(d.warnings || []).length ? `<div class="warnbox"><b>Please look at:</b><ul>${d.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
-      ${applied ? '<p class="okmsg">All done. Your data is now in the app.</p>' : (rows.length ? '<button class="pri" id="go">Import now</button>' : '')}</div>`;
-    if (!applied && $('#go')) $('#go').onclick = async () => {
-      if (mode() === 'replace' && !confirm('Replace the data in the app with what is in this file?\nA backup is made first.')) return;
-      $('#go').disabled = true; $('#go').textContent = 'Importing...';
-      try { show(await send(true), true); } catch (e) { $('#res').innerHTML = `<div class="card ferr">${esc(e.message)}</div>`; }
+      ${applied ? `<p class="okmsg">All done. Your data is now in the app.</p><p class="note">${d.backedUp ? 'Backup saved before importing "' + esc(file.name) + '": ' + esc(d.backupFile) : 'No backup was made (quick import).'}</p>` : (rows.length ? `<div class="bar">
+        <button class="pri" id="go1" title="SAFE IMPORT: saves a full backup of your data first (named after this Excel file), then imports. If anything looks wrong afterwards you can go back. Recommended.">Safe import (backup first)</button>
+        <button id="go0" title="QUICK IMPORT: imports straight away without saving a backup. Faster, but you cannot go back to how things were before. Fine for small, routine updates.">Quick import (no backup)</button></div>` : '')}</div>`;
+    const go = (safe) => async () => {
+      if (mode() === 'replace' && !confirm('Replace the data in the app with what is in this file?' + (safe ? '\nA backup is made first.' : '\nNO backup will be made - this cannot be undone.'))) return;
+      $('#go1').disabled = $('#go0').disabled = true; $('#go' + (safe ? 1 : 0)).textContent = 'Importing...';
+      try { show(await send(true, safe), true); } catch (e) { $('#res').innerHTML = `<div class="card ferr">${esc(e.message)}</div>`; }
     };
+    if (!applied && $('#go1')) { $('#go1').onclick = go(true); $('#go0').onclick = go(false); }
   };
   $('#chk').onclick = async () => {
     $('#chk').disabled = true; $('#res').innerHTML = '<p class="note">Reading your file...</p>';
